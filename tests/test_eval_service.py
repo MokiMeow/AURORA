@@ -1,7 +1,10 @@
 ﻿"""Tests for evaluation service."""
 
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from aurora.eval.config import (
     AnalyticsConfig,
@@ -19,7 +22,8 @@ class DummyProcess:
         self.stderr = ""
 
 
-def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, tmp_path: Path):
+@pytest.fixture
+def config(tmp_path: Path) -> EvaluationConfig:
     suite = SuiteConfig(
         name="lite",
         command=["python", "run.py"],
@@ -45,7 +49,7 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, tmp_path: 
         dashboard_html=tmp_path / "results" / "dashboard.html",
         compare_dir=tmp_path / "results" / "compare",
     )
-    config = EvaluationConfig(
+    return EvaluationConfig(
         suites={"lite": suite},
         results_dir=tmp_path / "results",
         dataset_manager=dataset_manager,
@@ -53,7 +57,9 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, tmp_path: 
         governance_bundle_dir=tmp_path / "bundles",
     )
 
-    def fake_run(*args, **kwargs):  # type: ignore[no-redef]
+
+def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
+    def fake_run(*args, **kwargs):
         return DummyProcess()
 
     monkeypatch.setattr("subprocess.run", fake_run)
@@ -70,5 +76,32 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, tmp_path: 
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
     assert metrics["success_rate"] == 0.8
     assert metrics["patch_correct"] == 3
-    manifest = json.loads(dataset_manager.manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(config.dataset_manager.manifest_path.read_text(encoding="utf-8"))
     assert "lite" in manifest
+
+
+@pytest.mark.parametrize(("outcome", "code"), [("timed_out", 124), ("launch_error", 127), ("failed", 7)])
+def test_evaluation_service_keeps_failure_evidence(monkeypatch, config, outcome, code):
+    stdout = b"partial stdout\nMETRIC:exit_code=0\nMETRIC:bias_score=NaN\nMETRIC:success_rate=0.9"
+
+    def failure(*args, **kwargs):
+        if outcome == "timed_out":
+            raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=stdout)
+        if outcome == "launch_error":
+            raise FileNotFoundError(2, "Runner missing")
+        return subprocess.CompletedProcess(args[0], 7, stdout.decode(), "failed")
+
+    monkeypatch.setattr("subprocess.run", failure)
+    result = EvaluationService(config).run("lite")
+    assert result.exit_code == code
+    raw = json.loads(result.output_path.read_text(encoding="utf-8"))
+    metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
+    assert raw["outcome"] == metrics["failure_reason"] == outcome
+    assert metrics["exit_code"] == code
+    assert "bias_score" not in metrics
+    if outcome in {"timed_out", "failed"}:
+        assert raw["stdout"] == stdout.decode()
+    if outcome != "failed":
+        assert metrics["success_rate"] == 0.0 and result.sbom_path is None
+    bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
+    assert "Evaluation did not exit successfully" in bundle["policy_overrides"][0]["issues"]

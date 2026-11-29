@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from uuid import uuid4
 
 from ..planner.pdca import PDCAEntry
 from .analytics import export_metrics_csv, generate_dashboard
@@ -45,7 +47,8 @@ class EvaluationService:
         self._dataset_manager.ensure(suite)
         suite.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self._config.results_dir.mkdir(parents=True, exist_ok=True)
-        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        started = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        run_id = f"{started}-{uuid4().hex}"
         PDCAEntry(
             phase="Check",
             event="evaluation_start",
@@ -60,18 +63,9 @@ class EvaluationService:
         result_path = suite.artifacts_dir / f"{suite_name}_{run_id}_raw.json"
         metrics_path = self._config.results_dir / f"{suite_name}_{run_id}_metrics.json"
         compliance_path = suite.artifacts_dir / f"{suite_name}_{run_id}_compliance.json"
-        process = subprocess.run(
-            suite.command,
-            cwd=suite.dataset_path,
-            capture_output=True,
-            text=True,
-            timeout=suite.timeout_minutes * 60,
-        )
         raw_result = {
+            **self._run_command(suite),
             "suite": suite_name,
-            "exit_code": process.returncode,
-            "stdout": process.stdout,
-            "stderr": process.stderr,
             "profile": suite.profile,
             "run_id": run_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -79,7 +73,11 @@ class EvaluationService:
         result_path.write_text(json.dumps(raw_result, indent=2), encoding="utf-8")
         metrics = self._compute_metrics(raw_result, suite)
         metrics_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-        sbom_path = self._generate_sbom_snapshot(suite, run_id)
+        sbom_path = (
+            self._generate_sbom_snapshot(suite, run_id)
+            if raw_result["outcome"] in {"passed", "failed"}
+            else None
+        )
         telemetry_path = self._write_telemetry_snapshot(suite, raw_result, metrics)
         compliance_report = self._build_compliance_report(suite, metrics, sbom_path, telemetry_path)
         compliance_path.write_text(json.dumps(compliance_report, indent=2), encoding="utf-8")
@@ -93,7 +91,7 @@ class EvaluationService:
             event="evaluation_complete",
             payload={
                 "suite": suite_name,
-                "exit_code": process.returncode,
+                "exit_code": raw_result["exit_code"],
                 "metrics": metrics,
                 "compliance": compliance_report,
                 "run_id": run_id,
@@ -107,13 +105,40 @@ class EvaluationService:
         self._publish_governance_bundle(suite, compliance_report, issues)
         return EvaluationResult(
             suite=suite_name,
-            exit_code=process.returncode,
+            exit_code=raw_result["exit_code"],
             output_path=result_path,
             metrics_path=metrics_path,
             compliance_path=compliance_path,
             sbom_path=sbom_path,
             telemetry_path=telemetry_path,
         )
+
+    @staticmethod
+    def _run_command(suite: SuiteConfig) -> dict[str, Any]:
+        try:
+            process = subprocess.run(
+                suite.command,
+                cwd=suite.dataset_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=suite.timeout_minutes * 60,
+            )
+        except subprocess.TimeoutExpired as exc:
+            return {
+                "exit_code": 124, "outcome": "timed_out",
+                "stdout": (exc.stdout or b"").decode(errors="replace"),
+                "stderr": (exc.stderr or b"").decode(errors="replace"),
+            }
+        except OSError as exc:
+            return {"exit_code": 127, "outcome": "launch_error", "stdout": "", "stderr": exc.strerror or ""}
+        return {
+            "exit_code": process.returncode,
+            "outcome": "passed" if process.returncode == 0 else "failed",
+            "stdout": process.stdout,
+            "stderr": process.stderr,
+        }
 
     def _compute_metrics(self, raw_result: dict[str, Any], suite: SuiteConfig) -> dict[str, Any]:
         stdout = raw_result.get("stdout", "")
@@ -122,18 +147,30 @@ class EvaluationService:
             "profile": raw_result.get("profile"),
             "run_id": raw_result.get("run_id"),
             "exit_code": raw_result.get("exit_code"),
+            "outcome": raw_result["outcome"],
             "timestamp": raw_result.get("timestamp"),
         }
+        if raw_result["outcome"] != "passed":
+            metrics["failure_reason"] = raw_result["outcome"]
+        reserved = {*metrics, "failure_reason", "baseline", "compare_against"}
         for line in stdout.splitlines():
+            parsed: Any
             if line.startswith("METRIC:"):
                 try:
                     key, value = line.split("METRIC:", 1)[1].split("=", 1)
-                    metrics[key.strip()] = float(value)
+                    key, parsed = key.strip(), float(value)
                 except (ValueError, IndexError):
-                    LOGGER.debug("Failed to parse metric line: %s", line)
+                    LOGGER.debug("Failed to parse metric line")
+                    continue
             elif "=" in line and line.split("=", 1)[0].isupper():
                 key, value = line.split("=", 1)
-                metrics[key.lower()] = self._coerce_number(value.strip())
+                key, parsed = key.lower(), self._coerce_number(value.strip())
+            else:
+                continue
+            if key and key.lower() not in reserved and (not isinstance(parsed, float) or math.isfinite(parsed)):
+                metrics[key] = parsed
+        if raw_result["outcome"] in {"timed_out", "launch_error"}:
+            metrics.update(success_rate=0.0, failures=1)
         metrics.setdefault("success_rate", 1.0 if raw_result.get("exit_code") == 0 else 0.0)
         metrics.setdefault("failures", 0 if raw_result.get("exit_code") == 0 else 1)
         metrics["baseline"] = str(suite.baseline_metrics) if suite.baseline_metrics else None

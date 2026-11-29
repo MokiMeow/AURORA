@@ -1127,6 +1127,9 @@ def eval_run(
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
     typer.echo(json.dumps({"exit_code": result.exit_code, "metrics": metrics}, indent=2))
     typer.echo(f"Artifacts stored under {result.output_path.parent}")
+    if result.exit_code:
+        code = 128 - result.exit_code if result.exit_code < 0 else result.exit_code
+        raise typer.Exit(code=code if code <= 255 else 1)
 
 
 @eval_app.command("compare")

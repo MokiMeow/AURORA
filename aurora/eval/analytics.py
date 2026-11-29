@@ -46,7 +46,8 @@ def export_metrics_csv(results_dir: Path, output_csv: Path) -> None:
 
 def _failure_taxonomy(df: pd.DataFrame) -> pd.Series:
     if "failure_reason" in df.columns:
-        reasons = df["failure_reason"].fillna("unknown")
+        failures = df[df["exit_code"] != 0] if "exit_code" in df.columns else df
+        reasons = failures["failure_reason"].fillna("unknown")
         return reasons.value_counts()
     if "exit_code" in df.columns:
         failures = df[df["exit_code"] != 0]
