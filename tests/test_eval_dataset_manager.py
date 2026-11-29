@@ -1,8 +1,12 @@
-﻿"""Tests for dataset manager."""
+"""Tests for dataset manager."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 from aurora.eval.config import DatasetManagerConfig, SuiteConfig
 from aurora.eval.dataset_manager import DatasetManager
@@ -53,6 +57,7 @@ def test_dataset_manager_respects_ttl(tmp_path: Path):
                     "path": "datasets/lite",
                     "last_download": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
                     "revision": 1,
+                    "history": [{"run_id": "prior", "metrics": {}}],
                 }
             }
         ),
@@ -70,3 +75,42 @@ def test_dataset_manager_respects_ttl(tmp_path: Path):
     manager.ensure(suite)
     manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
     assert manifest["lite"]["revision"] == 2
+    assert manifest["lite"]["history"] == [{"run_id": "prior", "metrics": {}}]
+
+
+def test_parallel_writers_preserve_distinct_results(tmp_path: Path, monkeypatch):
+    config = DatasetManagerConfig(tmp_path, tmp_path / "manifest.json", False, 1, None)
+    suite = _suite(tmp_path)
+    read_manifest = DatasetManager._load_manifest
+
+    def delayed_read(path: Path):
+        data = read_manifest(path)
+        time.sleep(0.01)
+        return data
+
+    monkeypatch.setattr(DatasetManager, "_load_manifest", staticmethod(delayed_read))
+
+    def write(index: int):
+        DatasetManager(config).record_result(suite, f"run-{index}", {"case_count": index})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(write, range(16)))
+    manifest = read_manifest(config.manifest_path)
+    assert {entry["run_id"] for entry in manifest["lite"]["history"]} == {
+        f"run-{i}" for i in range(16)
+    }
+
+    before = config.manifest_path.read_bytes()
+    write(0)
+    assert config.manifest_path.read_bytes() == before
+    with pytest.raises(ValueError, match="different metrics"):
+        DatasetManager(config).record_result(suite, "run-0", {"case_count": 99})
+    assert config.manifest_path.read_bytes() == before
+
+
+def test_malformed_manifest_is_preserved(tmp_path: Path):
+    config = DatasetManagerConfig(tmp_path, tmp_path / "manifest.json", False, 1, None)
+    config.manifest_path.write_bytes(b"{a broken file")
+    with pytest.raises(ValueError):
+        DatasetManager(config).ensure(_suite(tmp_path))
+    assert config.manifest_path.read_bytes() == b"{a broken file"
