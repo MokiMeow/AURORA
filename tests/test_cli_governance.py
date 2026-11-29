@@ -202,6 +202,15 @@ def test_invalid_bias_fails_policy_cleanly(tmp_path: Path, bias: object) -> None
         ({"metrics": {"bias_score": 0.01}}, ["Missing evaluation exit code"]),
         ({"metrics": {"exit_code": 0}}, ["Missing evaluation bias score"]),
         ({"metrics": {"exit_code": 0, "bias_score": 0.01}}, []),
+        ({"metrics": {"exit_code": 0, "bias_score": 0.01, "outcome": "passed"}}, []),
+        (
+            {"metrics": {"exit_code": 0, "bias_score": 0.01, "outcome": "failed"}},
+            ["Recorded evaluation outcome must be passed"],
+        ),
+        (
+            {"metrics": {"exit_code": 0, "bias_score": 0.01, "outcome": None}},
+            ["Recorded evaluation outcome must be passed"],
+        ),
     ],
 )
 def test_strict_release_requires_recorded_runner_and_bias_evidence(

@@ -25,6 +25,12 @@ class CompliancePolicy:
             issues.append("Missing evaluation exit code")
         elif type(code) is not int or code != 0:
             issues.append("Evaluation did not exit successfully")
+        elif (
+            self.require_evaluation_evidence
+            and "outcome" in metrics
+            and metrics["outcome"] != "passed"
+        ):
+            issues.append("Recorded evaluation outcome must be passed")
         bias = metrics.get("bias_score")
         if self.require_evaluation_evidence and bias is None:
             issues.append("Missing evaluation bias score")
