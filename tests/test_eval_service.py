@@ -94,6 +94,7 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     assert (config.governance_bundle_dir / "lite_latest.json").exists()
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
     assert metrics["success_rate"] == 0.8
+    assert metrics["success_rate_source"] == "reported"
     assert metrics["patch_correct"] == 3
     manifest = json.loads(config.dataset_manager.manifest_path.read_text(encoding="utf-8"))
     assert "lite" in manifest
@@ -153,10 +154,27 @@ def test_evaluation_service_keeps_failure_evidence(monkeypatch, config, outcome,
         assert raw["stdout"] == stdout.decode()
     if outcome != "failed":
         assert metrics["success_rate"] == 0.0 and result.sbom_path is None
+    assert metrics["success_rate_source"] == ("partial_report" if outcome == "failed" else "runner_exit")
     bundle = json.loads(
         (config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8")
     )
     assert "Evaluation did not exit successfully" in bundle["policy_overrides"][0]["issues"]
+
+
+@pytest.mark.parametrize("output", ["only a status message", "METRIC: success_rate=2"])
+def test_unmeasured_success_remains_a_runner_exit_proxy(config, output):
+    suite = config.suites["lite"]
+    suite.command = [
+        sys.executable,
+        "-c",
+        f"print({output!r});print('METRIC: reported_success_rate=1')",
+    ]
+    result = EvaluationService(config).run(suite.name)
+    metrics = json.loads(result.metrics_path.read_bytes())
+    assert result.exit_code == 0
+    assert metrics["success_rate"] == 1.0
+    assert metrics["success_rate_source"] == "runner_exit"
+    assert "reported_success_rate" not in metrics
 
 
 def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, config, caplog):

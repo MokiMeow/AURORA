@@ -89,11 +89,39 @@ def test_mixed_legacy_and_damaged_metrics_still_generate_dashboard(tmp_path: Pat
     frame = load_metrics(tmp_path).set_index("run_id")
     assert list(frame.index) == ["legacy", "modern", "noexit"]
     assert frame["success_rate"].dropna().to_dict() == {"legacy": 1.0, "modern": 0.0}
+    assert frame["reported_success_rate"].isna().all()
     assert _latency_series(frame).to_dict() == {"legacy": 0.5, "modern": 2.0, "noexit": 1.0}
     assert _failure_taxonomy(frame).to_dict() == {"failed": 1}
     dashboard = tmp_path / "dashboard.html"
     generate_dashboard(tmp_path, dashboard)
     assert "Evaluation Trend" in dashboard.read_text(encoding="utf-8")
+
+
+def test_only_complete_reported_rates_enter_measurement_export(tmp_path: Path) -> None:
+    fixtures = {
+        "reported": (0.75, "reported", 0, "passed"),
+        "exit_only": (1.0, "runner_exit", 0, "passed"),
+        "partial": (0.9, "partial_report", 7, "failed"),
+        "contradictory": (1.0, "reported", 7, "failed"),
+    }
+    for label, (rate, source, code, outcome) in fixtures.items():
+        (tmp_path / f"{label}_metrics.json").write_text(
+            json.dumps(
+                {
+                    "success_rate": rate,
+                    "success_rate_source": source,
+                    "outcome": outcome,
+                    "exit_code": code,
+                }
+            ),
+            encoding="utf-8",
+        )
+    export = tmp_path / "metrics.csv"
+    export_metrics_csv(tmp_path, export)
+    frame = pd.read_csv(export).set_index("run_id")
+    assert frame["reported_success_rate"].dropna().to_dict() == {"reported": 0.75}
+    assert frame.loc["exit_only", "success_rate"] == 1.0
+    assert frame.loc["partial", "success_rate_source"] == "partial_report"
 
 
 def test_partial_csv_failure_preserves_existing_export(tmp_path: Path, monkeypatch):

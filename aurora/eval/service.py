@@ -25,6 +25,7 @@ from ..planner.pdca import PDCAEntry
 from .analytics import diff_sbom, export_metrics_csv, generate_dashboard
 from .config import EvaluationConfig, SuiteConfig
 from .dataset_manager import DatasetManager
+from .measurements import valid_success_rate
 
 LOGGER = logging.getLogger(__name__)
 
@@ -203,7 +204,10 @@ class EvaluationService:
         }
         if raw_result["outcome"] != "passed":
             metrics["failure_reason"] = raw_result["outcome"]
-        reserved = {*metrics, "failure_reason", "baseline", "compare_against"}
+        reserved = {
+            *metrics, "failure_reason", "baseline", "compare_against",
+            "success_rate_source", "reported_success_rate",
+        }
         for line in stdout.splitlines():
             parsed: Any
             if line.startswith("METRIC:"):
@@ -220,10 +224,17 @@ class EvaluationService:
                 continue
             if key and key.lower() not in reserved and (not isinstance(parsed, float) or math.isfinite(parsed)):
                 metrics[key] = parsed
+        rate = valid_success_rate(metrics.get("success_rate"))
+        exit_success = raw_result["exit_code"] == 0
+        if rate is not None and raw_result["outcome"] in {"passed", "failed"}:
+            metrics["success_rate"] = rate
+            metrics["success_rate_source"] = "reported" if exit_success else "partial_report"
+        else:
+            metrics["success_rate"] = float(exit_success)
+            metrics["success_rate_source"] = "runner_exit"
         if raw_result["outcome"] in {"timed_out", "launch_error"}:
-            metrics.update(success_rate=0.0, failures=1)
-        metrics.setdefault("success_rate", 1.0 if raw_result.get("exit_code") == 0 else 0.0)
-        metrics.setdefault("failures", 0 if raw_result.get("exit_code") == 0 else 1)
+            metrics["failures"] = 1
+        metrics.setdefault("failures", 0 if exit_success else 1)
         metrics["baseline"] = str(suite.baseline_metrics) if suite.baseline_metrics else None
         metrics["compare_against"] = suite.compare_against
         return metrics

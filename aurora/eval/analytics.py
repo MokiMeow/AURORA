@@ -12,6 +12,8 @@ from plotly.subplots import make_subplots
 
 from aurora.files import artifact_lock, atomic_output, write_atomic
 
+from .measurements import reported_success_rate
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -40,6 +42,8 @@ def load_metrics(results_dir: Path) -> pd.DataFrame:
             payload["run_id"] = path.stem.removesuffix("_metrics")
         if not isinstance(payload.get("suite"), str):
             payload["suite"] = "unknown"
+        payload["reported_success_rate"] = reported_success_rate(payload)
+        payload.setdefault("success_rate_source", "legacy_unclassified")
         records.append(payload)
     if not records:
         return pd.DataFrame()
@@ -110,19 +114,24 @@ def _generate_dashboard(results_dir: Path, dashboard_html: Path) -> None:
         cols=1,
         shared_xaxes=True,
         vertical_spacing=0.1,
-        subplot_titles=("Success Rate", "Latency (seconds)"),
+        subplot_titles=("Reported Success Rate", "Latency (seconds)"),
     )
     fig.add_trace(
         go.Scatter(
             x=df["run_id"],
-            y=df["success_rate"],
+            y=df["reported_success_rate"],
             mode="lines+markers",
-            name="Success Rate",
+            name="Reported Success Rate",
             line=dict(color="#2ca02c"),
         ),
         row=1,
         col=1,
     )
+    if not df["reported_success_rate"].notna().any():
+        fig.add_annotation(
+            text="No benchmark success rates were reported.",
+            x=0.5, y=0.5, xref="x domain", yref="y domain", showarrow=False,
+        )
     latency_series = _latency_series(df)
     if latency_series.notna().any():
         fig.add_trace(

@@ -1245,7 +1245,7 @@ def eval_report(
     if suite is not None:
         df = df[df["suite"] == suite]
     summary = df.tail(limit)
-    typer.echo(json.dumps(summary.to_dict(orient="records"), indent=2))
+    typer.echo(summary.to_json(orient="records", indent=2, double_precision=15))
     if refresh_dashboard:
         generate_dashboard(config.results_dir, config.analytics.dashboard_html)
         typer.echo(f"Dashboard refreshed at {config.analytics.dashboard_html}")
