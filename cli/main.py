@@ -39,6 +39,7 @@ from aurora.learn.federation import FederationConfig
 from aurora.eval.analytics import generate_dashboard, load_metrics
 from aurora.eval.compare import compare_metrics
 from aurora.eval.config_loader import load_evaluation_config
+from aurora.eval.gate import compare_swebench_runs
 from aurora.eval.service import EvaluationService
 from aurora.learn.cli import list_adapters, publish_adapter, rollback_adapter, sync_adapter
 from aurora.telemetry.errors import ErrorLogger
@@ -1137,6 +1138,25 @@ def eval_compare(
 
     diff = compare_metrics(run_a, run_b)
     typer.echo(json.dumps(diff, indent=2))
+
+
+@eval_app.command("gate")
+def eval_gate(
+    baseline: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    candidate: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    max_regressions: Annotated[int, typer.Option("--max-regressions", min=0)] = 0,
+) -> None:
+    """Check case-level regressions across two SWE-bench results.json summaries."""
+    try:
+        report = compare_swebench_runs(baseline, candidate, max_regressions)
+    except ValueError as exc:
+        typer.echo(json.dumps({"status": "invalid", "reason": str(exc)}))
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(report, indent=2))
+    if report["status"] == "fail":
+        raise typer.Exit(code=1)
+    if report["status"] == "invalid":
+        raise typer.Exit(code=2)
 
 
 @eval_app.command("report")

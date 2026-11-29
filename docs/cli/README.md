@@ -11,3 +11,4 @@ Command guides are organized by domain:
 - [report](report.md)
 - [telemetry](telemetry.md)
 - [governance](governance.md)
+- [evaluation](evaluation.md)
