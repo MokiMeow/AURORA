@@ -82,6 +82,9 @@ def test_mixed_legacy_and_damaged_metrics_still_generate_dashboard(tmp_path: Pat
         encoding="utf-8",
     )
     (tmp_path / "noexit_metrics.json").write_bytes(b'{"latency_seconds": 1}')
+    (tmp_path / "lite_autopilot_metrics.json").write_bytes(
+        b'{"run_id":"dry-run","success_rate":1,"exit_code":0}'
+    )
 
     frame = load_metrics(tmp_path).set_index("run_id")
     assert list(frame.index) == ["legacy", "modern", "noexit"]

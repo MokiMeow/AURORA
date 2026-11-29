@@ -365,7 +365,7 @@ def learn(
 def autopilot(
     task: str = typer.Option(..., "--task", help="Task description to execute."),
     dry_run: bool = typer.Option(True, "--dry-run/--no-dry-run", help="Skip evaluation and executor side effects."),
-    require_confirm: bool = typer.Option(False, "--require-confirm/--no-confirm", help="Prompt before applying changes."),
+    require_confirm: bool = typer.Option(False, "--require-confirm/--no-confirm", help="Prompt before the apply phase."),
     plan_config: Path = typer.Option(Path("configs/model.yaml"), "--plan-config", exists=True),
     executor_config: Path = typer.Option(Path("configs/ci_profiles.yaml"), "--executor-config", exists=True),
     reward_config: Path = typer.Option(Path("configs/reward.yaml"), "--reward-config", exists=True),
@@ -377,7 +377,7 @@ def autopilot(
         None,
         "--max-iterations",
         min=1,
-        help="Maximum number of PDCA cycles before stopping.",
+        help="Maximum number of phases before stopping.",
     ),
     max_cost: float | None = typer.Option(
         None,
@@ -400,7 +400,7 @@ def autopilot(
     service = AutopilotService(config)
 
     def _confirm() -> bool:
-        return typer.confirm("Continue to apply changes?")
+        return typer.confirm("Continue to the apply phase?")
 
     report = service.run(
         task=task,
@@ -412,6 +412,8 @@ def autopilot(
         seed=seed,
     )
     _render_autopilot_report(report, output_format.lower())
+    if report.evaluation_exit_code:
+        raise typer.Exit(code=_process_exit_status(report.evaluation_exit_code))
 
 
 @session_app.command("start")
@@ -1144,8 +1146,7 @@ def eval_run(
     typer.echo(json.dumps(output, indent=2))
     typer.echo(f"Artifacts stored under {result.output_path.parent}")
     if result.exit_code:
-        code = 128 - result.exit_code if result.exit_code < 0 else result.exit_code
-        raise typer.Exit(code=code if code <= 255 else 1)
+        raise typer.Exit(code=_process_exit_status(result.exit_code))
 
 
 @eval_app.command("compare")
@@ -1341,6 +1342,8 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
         "duration_seconds": round(report.duration_seconds, 3),
         "estimated_tokens": report.estimated_tokens,
         "artifacts": artifacts,
+        "evaluation_outcome": report.evaluation_outcome,
+        "evaluation_exit_code": report.evaluation_exit_code,
     }
     if fmt == "json":
         typer.echo(json.dumps(payload, indent=2))
@@ -1351,6 +1354,7 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
             f"- Task: {payload['task']}",
             f"- Duration: {payload['duration_seconds']}s",
             f"- Estimated tokens: {payload['estimated_tokens']}",
+            f"- Evaluation: {report.evaluation_outcome}",
             "## Steps",
         ]
         lines.extend(f"- {step}" for step in report.steps)
@@ -1359,6 +1363,7 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
         typer.echo("\n".join(lines))
         return
     typer.echo(f"Autopilot run {payload['run_id']} completed in {payload['duration_seconds']}s")
+    typer.echo(f"Evaluation outcome: {report.evaluation_outcome}")
     typer.echo("Steps:")
     for step in report.steps:
         typer.echo(f"- {step}")
@@ -1366,6 +1371,11 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
     for name, path in artifacts.items():
         typer.echo(f"- {name}: {path}")
     typer.echo(f"Estimated tokens: {report.estimated_tokens}")
+
+
+def _process_exit_status(exit_code: int) -> int:
+    code = 128 - exit_code if exit_code < 0 else exit_code
+    return code if code <= 255 else 1
 
 def entrypoint() -> None:
     app()

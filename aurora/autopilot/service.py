@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Sequence
 
+from aurora.files import write_atomic
+
 from ..planner.pdca import PDCAEntry
 from ..reward.service import RewardService
 from ..eval.service import EvaluationService
@@ -30,6 +32,8 @@ class AutopilotReport:
     steps: Sequence[str]
     artifacts: Dict[str, Path]
     estimated_tokens: int
+    evaluation_outcome: str = "not_run"
+    evaluation_exit_code: int | None = None
 
 
 class AutopilotService:
@@ -86,32 +90,45 @@ class AutopilotService:
             return self._finalize(task, run_id, start, steps, artifacts, tokens=estimated_tokens)
         reward_result = self._compute_reward(plan_artifact)
         steps.append("reward")
-        if max_cost is not None and (estimated_cost * 1.5) > max_cost:
+        if (max_cost is not None and (estimated_cost * 1.5) > max_cost) or (
+            max_iterations is not None and len(steps) >= max_iterations
+        ):
             artifacts = {
                 "plan": plan_artifact,
                 "apply": apply_artifact,
                 "reward": reward_result,
             }
             return self._finalize(task, run_id, start, steps, artifacts, tokens=estimated_tokens)
-        eval_result = self._run_evaluation(dry_run)
+        evaluation_artifacts, evaluation_code = self._run_evaluation(dry_run, session.path)
+        evaluation_outcome = (
+            "skipped" if evaluation_code is None else "passed" if evaluation_code == 0 else "failed"
+        )
         steps.append("evaluation")
         artifacts = {
             "plan": plan_artifact,
             "apply": apply_artifact,
             "reward": reward_result,
-            "evaluation": eval_result,
+            **evaluation_artifacts,
         }
         PDCAEntry(
             phase="Act",
             event="autopilot_complete",
-            payload={"task": task, "run_id": run_id, "session": session.id, "artifacts": {k: str(v) for k, v in artifacts.items()}},
+            payload={
+                "task": task, "run_id": run_id, "session": session.id,
+                "evaluation_outcome": evaluation_outcome, "evaluation_exit_code": evaluation_code,
+                "artifacts": {k: str(v) for k, v in artifacts.items()},
+            },
         )
-        return self._finalize(task, run_id, start, steps, artifacts, tokens=estimated_tokens)
+        return self._finalize(
+            task, run_id, start, steps, artifacts, tokens=estimated_tokens,
+            evaluation_outcome=evaluation_outcome, evaluation_exit_code=evaluation_code,
+        )
 
     def _write_plan_stub(self, session_path: Path, task: str) -> Path:
         plan_path = session_path / "plan.json"
         plan_payload = {
             "task": task,
+            "simulation": True,
             "steps": ["analyze requirements", "propose changes", "prepare patches"],
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -137,6 +154,7 @@ class AutopilotService:
         ci_results = [{"step": "plan-review", "success": True}]
         result = service.evaluate(ci_results)
         payload = {
+            "simulation": True,
             "reward": result.reward,
             "success": result.success,
             "metrics": result.metrics,
@@ -145,25 +163,22 @@ class AutopilotService:
         reward_artifact.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return reward_artifact
 
-    def _run_evaluation(self, dry_run: bool) -> Path:
+    def _run_evaluation(self, dry_run: bool, session_path: Path) -> tuple[dict[str, Path], int | None]:
         eval_config = load_evaluation_config(self._config.evaluation_config)
         suites = list(eval_config.suites)
         if not suites:
             raise ValueError("No suites configured for evaluation")
-        metrics_path = eval_config.results_dir / f"{suites[0]}_autopilot_metrics.json"
         if dry_run:
-            payload = {
-                "suite": suites[0],
-                "run_id": "dry-run",
-                "success_rate": 1.0,
-                "exit_code": 0,
-            }
-            metrics_path.parent.mkdir(parents=True, exist_ok=True)
-            metrics_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            return metrics_path
+            marker = session_path / "evaluation.json"
+            payload = {"suite": suites[0], "outcome": "skipped", "reason": "dry_run"}
+            write_atomic(marker, json.dumps(payload, indent=2).encode("utf-8"))
+            return {"evaluation": marker}, None
         service = EvaluationService(eval_config)
         result = service.run(suites[0])
-        return result.metrics_path
+        artifacts = {"evaluation": result.metrics_path}
+        if result.governance_bundle_path is not None:
+            artifacts["governance"] = result.governance_bundle_path
+        return artifacts, result.exit_code
 
     def _finalize(
         self,
@@ -173,6 +188,9 @@ class AutopilotService:
         steps: Sequence[str],
         artifacts: Dict[str, Path],
         tokens: int,
+        *,
+        evaluation_outcome: str = "not_run",
+        evaluation_exit_code: int | None = None,
     ) -> AutopilotReport:
         duration = time.perf_counter() - start
         return AutopilotReport(
@@ -182,6 +200,8 @@ class AutopilotService:
             steps=steps,
             artifacts=artifacts,
             estimated_tokens=tokens,
+            evaluation_outcome=evaluation_outcome,
+            evaluation_exit_code=evaluation_exit_code,
         )
 
     def _load_plugins(self) -> None:

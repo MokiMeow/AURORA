@@ -28,6 +28,10 @@ from ..governance.sbom import is_cyclonedx
 LOGGER = logging.getLogger(__name__)
 
 
+def _runner_output(value: str | bytes | None) -> str:
+    return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
+
+
 @dataclass(slots=True)
 class EvaluationResult:
     suite: str
@@ -144,8 +148,8 @@ class EvaluationService:
         except subprocess.TimeoutExpired as exc:
             return {
                 "exit_code": 124, "outcome": "timed_out",
-                "stdout": (exc.stdout or b"").decode(errors="replace"),
-                "stderr": (exc.stderr or b"").decode(errors="replace"),
+                "stdout": _runner_output(exc.stdout),
+                "stderr": _runner_output(exc.stderr),
             }
         except OSError as exc:
             return {"exit_code": 127, "outcome": "launch_error", "stdout": "", "stderr": exc.strerror or ""}

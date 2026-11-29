@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from hashlib import sha256
 from pathlib import Path
 
@@ -196,3 +197,15 @@ def test_latest_alias_failure_leaves_run_bundle_available(monkeypatch, config, c
     assert result.exit_code == 0 and result.governance_bundle_path is not None
     assert verify_manifest(json.loads(result.governance_bundle_path.read_bytes())) == []
     assert "Could not refresh latest governance alias" in caplog.text
+
+
+def test_actual_runner_timeout_preserves_partial_output(config):
+    suite = config.suites["lite"]
+    suite.timeout_minutes = 0.02
+    program = "import time\nprint('runner entered', flush=True)\ntime.sleep(6)"
+    suite.command = [sys.executable, "-c", program]
+    result = EvaluationService(config).run(suite.name)
+    assert result.exit_code == 124
+    raw = json.loads(result.output_path.read_bytes())
+    assert raw["outcome"] == "timed_out" and "runner entered" in raw["stdout"]
+    assert result.governance_bundle_path and result.governance_bundle_path.is_file()

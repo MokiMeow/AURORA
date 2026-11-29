@@ -34,6 +34,8 @@ def load_metrics(results_dir: Path) -> pd.DataFrame:
         if not isinstance(payload, dict) or not payload:
             LOGGER.warning("Skipping invalid evaluation metrics file %s", path.name)
             continue
+        if path.name.endswith("_autopilot_metrics.json") and payload.get("run_id") == "dry-run":
+            continue
         if not isinstance(payload.get("run_id"), str):
             payload["run_id"] = path.stem.removesuffix("_metrics")
         if not isinstance(payload.get("suite"), str):
