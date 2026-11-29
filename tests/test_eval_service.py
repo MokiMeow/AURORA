@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 from hashlib import sha256
 from pathlib import Path
 
@@ -25,6 +26,13 @@ class DummyProcess:
             "METRIC:success_rate=0.8\nMETRIC:latency=120\nPATCH_CORRECT=3\nCOMPILE_FAILURES=1"
         )
         self.stderr = ""
+
+
+def _emit_process(process, *, stdout, stderr, **_kwargs):
+    for stream, content in ((stdout, process.stdout), (stderr, process.stderr)):
+        stream.write(content.encode("utf-8"))
+        stream.flush()
+    return process
 
 
 @pytest.fixture
@@ -71,7 +79,7 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     (suite.dataset_path / suite.sbom_source).write_bytes(document)
 
     def fake_run(*args, **kwargs):
-        return DummyProcess()
+        return _emit_process(DummyProcess(), **kwargs)
 
     monkeypatch.setattr("subprocess.run", fake_run)
 
@@ -107,7 +115,7 @@ def test_missing_or_invalid_sbom_is_not_reported_as_evidence(monkeypatch, config
             (suite.dataset_path / suite.sbom_source).write_text(
                 '{"suite":"lite"}', encoding="utf-8"
             )
-    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: DummyProcess())
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: _emit_process(DummyProcess(), **kwargs))
     result = EvaluationService(config).run("lite")
     assert result.exit_code == 0 and result.sbom_path is None
     bundle = json.loads(
@@ -126,10 +134,12 @@ def test_evaluation_service_keeps_failure_evidence(monkeypatch, config, outcome,
 
     def failure(*args, **kwargs):
         if outcome == "timed_out":
-            raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=stdout)
+            kwargs["stdout"].write(stdout)
+            kwargs["stdout"].flush()
+            raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
         if outcome == "launch_error":
             raise FileNotFoundError(2, "Runner missing")
-        return subprocess.CompletedProcess(args[0], 7, stdout.decode(), "failed")
+        return _emit_process(subprocess.CompletedProcess(args[0], 7, stdout.decode(), "failed"), **kwargs)
 
     monkeypatch.setattr("subprocess.run", failure)
     result = EvaluationService(config).run("lite")
@@ -155,7 +165,7 @@ def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, c
 
     monkeypatch.setattr("aurora.eval.service.export_metrics_csv", interrupted_export)
     process = subprocess.CompletedProcess([], 7, "METRIC:success_rate=0", "fixture")
-    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: process)
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: _emit_process(process, **kwargs))
     result = EvaluationService(config).run("lite")
     assert result.exit_code == 7
     assert (config.governance_bundle_dir / "lite_latest.json").is_file()
@@ -165,7 +175,7 @@ def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, c
 
 def test_each_run_preserves_its_own_governance_bytes(monkeypatch, config):
     processes = iter([DummyProcess(), subprocess.CompletedProcess([], 7, "", "fixture")])
-    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: next(processes))
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: _emit_process(next(processes), **kwargs))
     service = EvaluationService(config)
     first = service.run("lite")
     assert first.governance_bundle_path is not None
@@ -192,7 +202,7 @@ def test_latest_alias_failure_leaves_run_bundle_available(monkeypatch, config, c
         write_atomic(path, data)
 
     monkeypatch.setattr("aurora.eval.service.write_atomic", alias_failure)
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: DummyProcess())
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: _emit_process(DummyProcess(), **kwargs))
     result = EvaluationService(config).run("lite")
     assert result.exit_code == 0 and result.governance_bundle_path is not None
     assert verify_manifest(json.loads(result.governance_bundle_path.read_bytes())) == []
@@ -209,3 +219,39 @@ def test_actual_runner_timeout_preserves_partial_output(config):
     raw = json.loads(result.output_path.read_bytes())
     assert raw["outcome"] == "timed_out" and "runner entered" in raw["stdout"]
     assert result.governance_bundle_path and result.governance_bundle_path.is_file()
+
+
+def test_runner_deadline_does_not_wait_for_inherited_output_handles(tmp_path, config):
+    suite = config.suites["lite"]
+    suite.timeout_minutes = 0.025
+    started, release, finished = (tmp_path / name for name in ("started", "release", "finished"))
+    helper = (
+        "from pathlib import Path\n"
+        "import time\n"
+        f"Path({str(started)!r}).touch()\n"
+        "end = time.monotonic() + 5\n"
+        f"while not Path({str(release)!r}).exists() and time.monotonic() < end:\n"
+        "    time.sleep(0.02)\n"
+        f"Path({str(finished)!r}).touch()\n"
+    )
+    program = (
+        "import subprocess, sys, time\n"
+        "print('runner stdout', flush=True)\n"
+        "print('runner stderr', file=sys.stderr, flush=True)\n"
+        f"subprocess.Popen([sys.executable, '-c', {helper!r}])\n"
+        "time.sleep(8)\n"
+    )
+    suite.command = [sys.executable, "-c", program]
+    try:
+        result = EvaluationService(config).run(suite.name)
+        assert started.exists()
+        assert not finished.exists()
+        assert result.exit_code == 124
+        raw = json.loads(result.output_path.read_bytes())
+        assert raw["stdout"] == "runner stdout\n" and raw["stderr"] == "runner stderr\n"
+        assert result.governance_bundle_path and result.governance_bundle_path.is_file()
+    finally:
+        release.touch()
+        deadline = time.monotonic() + 5
+        while started.exists() and not finished.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)

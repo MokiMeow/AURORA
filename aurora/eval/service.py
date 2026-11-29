@@ -3,33 +3,42 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 import logging
 import math
+import os
 import sqlite3
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Optional
 from uuid import uuid4
 
 from aurora.files import write_atomic
 
-from ..planner.pdca import PDCAEntry
-from .analytics import export_metrics_csv, generate_dashboard
-from .config import EvaluationConfig, SuiteConfig
-from .dataset_manager import DatasetManager
-from .analytics import diff_sbom
 from ..governance.bundle import assemble_bundle
 from ..governance.compliance import CompliancePolicy
 from ..governance.sbom import is_cyclonedx
+from ..planner.pdca import PDCAEntry
+from .analytics import diff_sbom, export_metrics_csv, generate_dashboard
+from .config import EvaluationConfig, SuiteConfig
+from .dataset_manager import DatasetManager
 
 LOGGER = logging.getLogger(__name__)
 
 
-def _runner_output(value: str | bytes | None) -> str:
-    return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
+def _open_runner_output(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_TEMPORARY", 0))
+
+
+def _read_runner_output(path: str) -> str:
+    # Open a separate handle so reading cannot move a descendant's write position.
+    with open(path, "rb", opener=_open_runner_output) as stream:
+        size = os.fstat(stream.fileno()).st_size
+        output = stream.read(size).decode("utf-8", errors="replace")
+    return output.replace("\r\n", "\n").replace("\r", "\n")
 
 
 @dataclass(slots=True)
@@ -135,30 +144,35 @@ class EvaluationService:
 
     @staticmethod
     def _run_command(suite: SuiteConfig) -> dict[str, Any]:
-        try:
-            process = subprocess.run(
-                suite.command,
-                cwd=suite.dataset_path,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=suite.timeout_minutes * 60,
-            )
-        except subprocess.TimeoutExpired as exc:
+        # Files allow the direct child's deadline to expire even when a helper inherits
+        # stdout or stderr and remains alive.
+        with NamedTemporaryFile() as stdout, NamedTemporaryFile() as stderr:
+            try:
+                process = subprocess.run(
+                    suite.command,
+                    cwd=suite.dataset_path,
+                    stdout=stdout,
+                    stderr=stderr,
+                    timeout=suite.timeout_minutes * 60,
+                    check=False,
+                )
+                exit_code = process.returncode
+                outcome = "passed" if exit_code == 0 else "failed"
+            except subprocess.TimeoutExpired:
+                exit_code, outcome = 124, "timed_out"
+            except OSError as exc:
+                return {
+                    "exit_code": 127,
+                    "outcome": "launch_error",
+                    "stdout": "",
+                    "stderr": exc.strerror or "",
+                }
             return {
-                "exit_code": 124, "outcome": "timed_out",
-                "stdout": _runner_output(exc.stdout),
-                "stderr": _runner_output(exc.stderr),
+                "exit_code": exit_code,
+                "outcome": outcome,
+                "stdout": _read_runner_output(stdout.name),
+                "stderr": _read_runner_output(stderr.name),
             }
-        except OSError as exc:
-            return {"exit_code": 127, "outcome": "launch_error", "stdout": "", "stderr": exc.strerror or ""}
-        return {
-            "exit_code": process.returncode,
-            "outcome": "passed" if process.returncode == 0 else "failed",
-            "stdout": process.stdout,
-            "stderr": process.stderr,
-        }
 
     def _compute_metrics(self, raw_result: dict[str, Any], suite: SuiteConfig) -> dict[str, Any]:
         stdout = raw_result.get("stdout", "")
