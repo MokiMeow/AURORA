@@ -801,12 +801,14 @@ def governance_verify(
     expected_sha256: Annotated[
         str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
     ] = None,
-    artifacts: list[str] = typer.Option(
-        [],
-        "--artifact",
-        metavar="ROLE=PATH",
-        help="Verify run files by role. Repeat for every role listed by eval run.",
-    ),
+    artifacts: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--artifact",
+            metavar="ROLE=PATH",
+            help="Verify run files by role. Repeat for every role listed by eval run.",
+        ),
+    ] = None,
 ) -> None:
     """Verify the integrity manifest and optionally compare a trusted file digest."""
     payload = _load_governance_payload(bundle, expected_sha256, require_integrity=True)
