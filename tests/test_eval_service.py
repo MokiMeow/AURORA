@@ -133,3 +133,17 @@ def test_evaluation_service_keeps_failure_evidence(monkeypatch, config, outcome,
         assert metrics["success_rate"] == 0.0 and result.sbom_path is None
     bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
     assert "Evaluation did not exit successfully" in bundle["policy_overrides"][0]["issues"]
+
+
+def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, config, caplog):
+    def interrupted_export(*_args):
+        raise OSError("simulated export failure")
+
+    monkeypatch.setattr("aurora.eval.service.export_metrics_csv", interrupted_export)
+    process = subprocess.CompletedProcess([], 7, "METRIC:success_rate=0", "fixture")
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: process)
+    result = EvaluationService(config).run("lite")
+    assert result.exit_code == 7
+    assert (config.governance_bundle_dir / "lite_latest.json").is_file()
+    assert config.dataset_manager.manifest_path.is_file()
+    assert "Could not refresh derived analytics" in caplog.text

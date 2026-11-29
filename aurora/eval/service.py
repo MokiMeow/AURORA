@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import sqlite3
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
+
+from aurora.files import write_atomic
 
 from ..planner.pdca import PDCAEntry
 from .analytics import export_metrics_csv, generate_dashboard
@@ -70,9 +73,9 @@ class EvaluationService:
             "run_id": run_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        result_path.write_text(json.dumps(raw_result, indent=2), encoding="utf-8")
+        write_atomic(result_path, json.dumps(raw_result, indent=2).encode("utf-8"))
         metrics = self._compute_metrics(raw_result, suite)
-        metrics_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        write_atomic(metrics_path, json.dumps(metrics, indent=2, allow_nan=False).encode("utf-8"))
         sbom_path, sbom_status = (
             self._archive_sbom(suite, run_id)
             if raw_result["outcome"] in {"passed", "failed"}
@@ -82,11 +85,8 @@ class EvaluationService:
         compliance_report = self._build_compliance_report(
             suite, metrics, sbom_path, sbom_status, telemetry_path
         )
-        compliance_path.write_text(json.dumps(compliance_report, indent=2), encoding="utf-8")
+        write_atomic(compliance_path, json.dumps(compliance_report, indent=2).encode("utf-8"))
 
-        export_metrics_csv(self._config.results_dir, self._config.analytics.metrics_csv)
-        generate_dashboard(self._config.results_dir, self._config.analytics.dashboard_html)
-        self._diff_sbom(suite, sbom_path)
         issues = self._evaluate_compliance(compliance_report)
         PDCAEntry(
             phase="Check",
@@ -105,6 +105,12 @@ class EvaluationService:
         )
         self._dataset_manager.record_result(suite, run_id, metrics)
         self._publish_governance_bundle(suite, compliance_report, issues, sbom_path)
+        try:
+            export_metrics_csv(self._config.results_dir, self._config.analytics.metrics_csv)
+            generate_dashboard(self._config.results_dir, self._config.analytics.dashboard_html)
+            self._diff_sbom(suite, sbom_path)
+        except (OSError, sqlite3.OperationalError, ValueError, TypeError):
+            LOGGER.warning("Could not refresh derived analytics for evaluation %s", run_id)
         return EvaluationResult(
             suite=suite_name,
             exit_code=raw_result["exit_code"],
@@ -222,7 +228,7 @@ class EvaluationService:
         sbom_dir = suite.artifacts_dir / "sbom"
         sbom_dir.mkdir(parents=True, exist_ok=True)
         sbom_path = sbom_dir / f"{suite.name}_{run_id}.json"
-        sbom_path.write_bytes(data)
+        write_atomic(sbom_path, data)
         return sbom_path, "provided"
 
     @staticmethod
@@ -254,7 +260,7 @@ class EvaluationService:
         telemetry_dir.mkdir(parents=True, exist_ok=True)
         telemetry_path = telemetry_dir / f"{suite.name}_{raw_result['run_id']}.jsonl"
         entry = json.dumps({"raw": raw_result, "metrics": metrics}, ensure_ascii=False)
-        telemetry_path.write_text(entry + "\n", encoding="utf-8")
+        write_atomic(telemetry_path, (entry + "\n").encode("utf-8"))
         return telemetry_path
 
     def _diff_sbom(self, suite: SuiteConfig, current: Optional[Path]) -> None:

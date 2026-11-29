@@ -6,8 +6,9 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
+
+from aurora.files import write_atomic
 
 from .integrity import MANIFEST_KEY, build_manifest
 
@@ -101,14 +102,5 @@ def save_bundle(
     payload = render_bundle_payload(artifacts)
     payload[MANIFEST_KEY] = build_manifest(payload)
     encoded = json.dumps(payload, indent=2, allow_nan=False).encode("utf-8")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
-    try:
-        with NamedTemporaryFile(dir=output_path.parent, delete=False) as temporary:
-            temporary_path = Path(temporary.name)
-            temporary.write(encoded)
-        temporary_path.replace(output_path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+    write_atomic(output_path, encoded)
     return payload

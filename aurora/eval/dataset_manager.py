@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
+
+from aurora.files import artifact_lock, write_atomic
 
 from .config import DatasetManagerConfig, SuiteConfig
 
@@ -25,7 +22,7 @@ class DatasetManager:
 
     def ensure(self, suite: SuiteConfig) -> None:
         """Ensure the dataset for the suite is available and up to date."""
-        with self._manifest_lock() as path:
+        with artifact_lock(self.config.manifest_path) as path:
             manifest = self._load_manifest(path)
             entry = manifest.setdefault(suite.name, {})
             dataset_path = suite.dataset_path
@@ -41,7 +38,7 @@ class DatasetManager:
                 self._write_json(path, manifest)
 
     def record_result(self, suite: SuiteConfig, run_id: str, metrics: dict[str, Any]) -> None:
-        with self._manifest_lock() as path:
+        with artifact_lock(self.config.manifest_path) as path:
             manifest = self._load_manifest(path)
             entry = manifest.setdefault(suite.name, {})
             history = entry.setdefault("history", [])
@@ -90,16 +87,6 @@ class DatasetManager:
         self._write_json(marker, content)
         LOGGER.info("Prepared dataset %s at %s", suite.name, dataset_path)
 
-    @contextmanager
-    def _manifest_lock(self) -> Iterator[Path]:
-        path = self.config.manifest_path.resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # SQLite releases its process lock automatically if a writer exits.
-        lock = path.with_name(path.name + ".lock.sqlite3")
-        with closing(sqlite3.connect(lock, timeout=10, isolation_level=None)) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            yield path
-
     @staticmethod
     def _load_manifest(path: Path) -> dict[str, Any]:
         try:
@@ -114,14 +101,4 @@ class DatasetManager:
 
     @staticmethod
     def _write_json(path: Path, payload: dict[str, Any]) -> None:
-        temporary_path = None
-        try:
-            with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
-                temporary_path = Path(temporary.name)
-                temporary.write(json.dumps(payload, indent=2, allow_nan=False).encode("utf-8"))
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            temporary_path.replace(path)
-        finally:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+        write_atomic(path, json.dumps(payload, indent=2, allow_nan=False).encode("utf-8"))
