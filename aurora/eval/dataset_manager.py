@@ -21,20 +21,25 @@ class DatasetManager:
     config: DatasetManagerConfig
 
     def ensure(self, suite: SuiteConfig) -> None:
-        """Ensure the dataset for the suite is available and up to date."""
+        """Prepare a working directory for evaluation inputs provisioned externally."""
         with artifact_lock(self.config.manifest_path) as path:
             manifest = self._load_manifest(path)
             entry = manifest.setdefault(suite.name, {})
             dataset_path = suite.dataset_path
             dataset_path.mkdir(parents=True, exist_ok=True)
-            if self._needs_refresh(entry):
-                self._download_dataset(suite, dataset_path)
+            marker = dataset_path / ".aurora_dataset"
+            if not marker.is_file() or self._needs_refresh(entry):
+                prepared_at = datetime.now(timezone.utc).isoformat()
+                self._prepare_dataset(suite, marker, prepared_at)
                 entry.update(
                     name=suite.name,
                     path=str(dataset_path),
-                    last_download=datetime.now(timezone.utc).isoformat(),
+                    prepared_at=prepared_at,
+                    provisioning="external",
                     revision=entry.get("revision", 0) + 1,
+                    revision_kind="local_preparation_count",
                 )
+                entry.pop("last_download", None)
                 self._write_json(path, manifest)
 
     def record_result(self, suite: SuiteConfig, run_id: str, metrics: dict[str, Any]) -> None:
@@ -64,11 +69,11 @@ class DatasetManager:
             return True
         if not self.config.auto_update:
             return False
-        last_download = entry.get("last_download")
-        if not last_download:
+        last_prepared = entry.get("prepared_at", entry.get("last_download"))
+        if not last_prepared:
             return True
         try:
-            last_dt = datetime.fromisoformat(last_download)
+            last_dt = datetime.fromisoformat(last_prepared)
         except (TypeError, ValueError):
             return True
         if last_dt.tzinfo is None:
@@ -76,16 +81,14 @@ class DatasetManager:
         expiry = last_dt + timedelta(hours=self.config.ttl_hours)
         return datetime.now(timezone.utc) > expiry
 
-    def _download_dataset(self, suite: SuiteConfig, dataset_path: Path) -> None:
-        dataset_path.mkdir(parents=True, exist_ok=True)
-        marker = dataset_path / ".aurora_dataset"
+    def _prepare_dataset(self, suite: SuiteConfig, marker: Path, prepared_at: str) -> None:
         content = {
             "suite": suite.name,
-            "downloaded_at": datetime.now(timezone.utc).isoformat(),
-            "source": self.config.download_base_url,
+            "prepared_at": prepared_at,
+            "provisioning": "external",
         }
         self._write_json(marker, content)
-        LOGGER.info("Prepared dataset %s at %s", suite.name, dataset_path)
+        LOGGER.info("Prepared evaluation directory for externally provisioned suite %s", suite.name)
 
     @staticmethod
     def _load_manifest(path: Path) -> dict[str, Any]:

@@ -28,7 +28,7 @@ def _suite(tmp_path: Path) -> SuiteConfig:
     )
 
 
-def test_dataset_manager_downloads_and_records(tmp_path: Path):
+def test_dataset_manager_prepares_local_directory_and_records(tmp_path: Path):
     config = DatasetManagerConfig(
         cache_dir=tmp_path / "cache",
         manifest_path=tmp_path / "cache" / "manifest.json",
@@ -41,6 +41,12 @@ def test_dataset_manager_downloads_and_records(tmp_path: Path):
     manager.ensure(suite)
     manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
     assert "lite" in manifest
+    entry = manifest["lite"]
+    marker = json.loads((suite.dataset_path / ".aurora_dataset").read_text(encoding="utf-8"))
+    assert entry["provisioning"] == marker["provisioning"] == "external"
+    assert entry["prepared_at"] == marker["prepared_at"]
+    assert entry["revision_kind"] == "local_preparation_count"
+    assert "last_download" not in entry and "source" not in marker
     manager.record_result(suite, "run-1", {"success_rate": 0.9})
     manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
     assert manifest["lite"]["history"][-1]["run_id"] == "run-1"
@@ -72,9 +78,12 @@ def test_dataset_manager_respects_ttl(tmp_path: Path):
     )
     manager = DatasetManager(config)
     suite = _suite(tmp_path)
+    suite.dataset_path.mkdir(parents=True)
+    (suite.dataset_path / ".aurora_dataset").touch()
     manager.ensure(suite)
     manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
     assert manifest["lite"]["revision"] == 2
+    assert "last_download" not in manifest["lite"]
     assert manifest["lite"]["history"] == [{"run_id": "prior", "metrics": {}}]
 
 

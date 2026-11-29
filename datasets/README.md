@@ -1,11 +1,11 @@
-# Evaluation Datasets
+# Evaluation datasets
 
-This directory houses datasets used by the SWE-Bench harness.
+Provision the licensed dataset and its runner before launching a SWE-bench suite. The default configuration expects these local inputs.
 
-- `swe-bench-lite/` – lite subset for nightly runs.
-- `swe-bench-live/` – live benchmark data pulled weekly.
-- `swe-bench-full/` – full benchmark with monthly cadence.
+| Suite | Dataset directory | Runner |
+| --- | --- | --- |
+| `swe-bench-lite` | `datasets/swe-bench-lite` | `run.py` |
+| `swe-bench-live` | `datasets/swe-bench-live` | `run_live.py` |
+| `swe-bench-full` | `datasets/swe-bench-full` | `run_full.py` |
 
-Use `scripts/fetch_swe_bench.sh` to synchronize datasets before running evaluations.
-
-
+`scripts/fetch_swe_bench.sh` checks that the expected runner exists. AURORA prepares the local directory and updates its preparation metadata. The producer provisions the dataset itself, chooses the benchmark revision, and supplies the actual runner. For reproducibility, keep the exact input files and record their hashes as described in the [evaluation CLI guide](../docs/cli/evaluation.md).
