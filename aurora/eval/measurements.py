@@ -10,7 +10,11 @@ def valid_success_rate(value: object) -> float | None:
 
 
 def reported_success_rate(metrics: Mapping[str, object]) -> float | None:
-    if metrics.get("success_rate_source") != "reported" or metrics.get("outcome") != "passed":
+    if (
+        metrics.get("success_rate_source") != "reported"
+        or metrics.get("outcome") != "passed"
+        or metrics.get("stdout_omitted_bytes", 0) != 0
+    ):
         return None
     code = metrics.get("exit_code")
     if type(code) is not int or code != 0:

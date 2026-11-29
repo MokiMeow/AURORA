@@ -6,7 +6,13 @@ from pathlib import Path
 
 import yaml
 
-from .config import AnalyticsConfig, DatasetManagerConfig, EvaluationConfig, SuiteConfig
+from .config import (
+    DEFAULT_LOG_CAPTURE_BYTES,
+    AnalyticsConfig,
+    DatasetManagerConfig,
+    EvaluationConfig,
+    SuiteConfig,
+)
 
 
 def load_evaluation_config(path: Path) -> EvaluationConfig:
@@ -29,6 +35,7 @@ def load_evaluation_config(path: Path) -> EvaluationConfig:
             compare_against=merged.get("compare_against"),
             postprocessors=tuple(merged.get("postprocessors", ())),
             sbom_source=Path(merged["sbom_source"]) if merged.get("sbom_source") else None,
+            log_capture_bytes=merged.get("log_capture_bytes", DEFAULT_LOG_CAPTURE_BYTES),
         )
     dataset_section = data.get("dataset_manager", {})
     dataset_manager = DatasetManagerConfig(

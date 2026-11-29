@@ -177,6 +177,43 @@ def test_unmeasured_success_remains_a_runner_exit_proxy(config, output):
     assert "reported_success_rate" not in metrics
 
 
+@pytest.mark.parametrize("overflow", ["stdout", "stderr"])
+def test_runner_output_limit_preserves_exit_and_suppresses_incomplete_measurements(config, overflow):
+    suite = config.suites["lite"]
+    suite.log_capture_bytes = 128
+    markers = b"METRIC:success_rate=0.6\nMETRIC:bias_score=0.05\n"
+    stdout = markers.ljust(128, b"x")
+    stderr = b"y" * 128
+    if overflow == "stdout":
+        stdout += b"\nMETRIC:success_rate=0.01\n"
+    else:
+        stderr += b"unrecorded"
+    suite.command = [
+        sys.executable, "-c",
+        f"import sys;sys.stdout.buffer.write({stdout!r});sys.stderr.buffer.write({stderr!r})",
+    ]
+    result = EvaluationService(config).run(suite.name)
+    assert result.exit_code == 0
+    raw = json.loads(result.output_path.read_bytes())
+    metrics = json.loads(result.metrics_path.read_bytes())
+    bundle = json.loads(result.governance_bundle_path.read_bytes())
+    telemetry = json.loads(result.telemetry_path.read_bytes())
+    assert raw["stdout"] == stdout[:128].decode()
+    assert raw["stderr"] == stderr[:128].decode()
+    assert raw["stdout_omitted_bytes"] == len(stdout) - 128
+    assert raw["stderr_omitted_bytes"] == len(stderr) - 128
+    assert verify_manifest(bundle) == []
+    assert bundle["evaluation"]["metrics"] == telemetry["metrics"] == metrics
+    assert metrics[overflow + "_omitted_bytes"] > 0
+    if overflow == "stdout":
+        assert metrics["success_rate_source"] == "truncated_stdout"
+        assert metrics["success_rate"] == 1.0 and "bias_score" not in metrics
+        assert any("Runner stdout was truncated" in issue for issue in bundle["policy_overrides"][0]["issues"])
+    else:
+        assert metrics["success_rate_source"] == "reported"
+        assert metrics["success_rate"] == 0.6 and metrics["bias_score"] == 0.05
+
+
 def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, config, caplog):
     def interrupted_export(*_args):
         raise OSError("simulated export failure")

@@ -99,12 +99,13 @@ def test_mixed_legacy_and_damaged_metrics_still_generate_dashboard(tmp_path: Pat
 
 def test_only_complete_reported_rates_enter_measurement_export(tmp_path: Path) -> None:
     fixtures = {
-        "reported": (0.75, "reported", 0, "passed"),
-        "exit_only": (1.0, "runner_exit", 0, "passed"),
-        "partial": (0.9, "partial_report", 7, "failed"),
-        "contradictory": (1.0, "reported", 7, "failed"),
+        "reported": (0.75, "reported", 0, "passed", 0),
+        "exit_only": (1.0, "runner_exit", 0, "passed", 0),
+        "partial": (0.9, "partial_report", 7, "failed", 0),
+        "contradictory": (1.0, "reported", 7, "failed", 0),
+        "reported_truncation": (0.6, "reported", 0, "passed", 1),
     }
-    for label, (rate, source, code, outcome) in fixtures.items():
+    for label, (rate, source, code, outcome, omitted) in fixtures.items():
         (tmp_path / f"{label}_metrics.json").write_text(
             json.dumps(
                 {
@@ -112,6 +113,7 @@ def test_only_complete_reported_rates_enter_measurement_export(tmp_path: Path) -
                     "success_rate_source": source,
                     "outcome": outcome,
                     "exit_code": code,
+                    "stdout_omitted_bytes": omitted,
                 }
             ),
             encoding="utf-8",

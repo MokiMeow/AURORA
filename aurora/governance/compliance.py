@@ -31,6 +31,11 @@ class CompliancePolicy:
             and metrics["outcome"] != "passed"
         ):
             issues.append("Recorded evaluation outcome must be passed")
+        if (
+            metrics.get("success_rate_source") == "truncated_stdout"
+            or metrics.get("stdout_omitted_bytes", 0) != 0
+        ):
+            issues.append("Runner stdout was truncated and cannot supply evaluation measurements")
         bias = metrics.get("bias_score")
         if self.require_evaluation_evidence and bias is None:
             issues.append("Missing evaluation bias score")

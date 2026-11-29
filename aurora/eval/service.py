@@ -34,12 +34,13 @@ def _open_runner_output(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_TEMPORARY", 0))
 
 
-def _read_runner_output(path: str) -> str:
+def _read_runner_output(path: str, limit: int) -> tuple[str, int]:
     # Open a separate handle so reading cannot move a descendant's write position.
     with open(path, "rb", opener=_open_runner_output) as stream:
         size = os.fstat(stream.fileno()).st_size
-        output = stream.read(size).decode("utf-8", errors="replace")
-    return output.replace("\r\n", "\n").replace("\r", "\n")
+        captured = stream.read(min(size, limit))
+    output = captured.decode("utf-8", errors="replace")
+    return output.replace("\r\n", "\n").replace("\r", "\n"), size - len(captured)
 
 
 @dataclass(slots=True)
@@ -184,16 +185,23 @@ class EvaluationService:
                     "outcome": "launch_error",
                     "stdout": "",
                     "stderr": exc.strerror or "",
+                    "stdout_omitted_bytes": 0,
+                    "stderr_omitted_bytes": 0,
                 }
+            stdout_text, stdout_omitted = _read_runner_output(stdout.name, suite.log_capture_bytes)
+            stderr_text, stderr_omitted = _read_runner_output(stderr.name, suite.log_capture_bytes)
             return {
                 "exit_code": exit_code,
                 "outcome": outcome,
-                "stdout": _read_runner_output(stdout.name),
-                "stderr": _read_runner_output(stderr.name),
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "stdout_omitted_bytes": stdout_omitted,
+                "stderr_omitted_bytes": stderr_omitted,
             }
 
     def _compute_metrics(self, raw_result: dict[str, Any], suite: SuiteConfig) -> dict[str, Any]:
-        stdout = raw_result.get("stdout", "")
+        stdout_omitted = raw_result.get("stdout_omitted_bytes", 0)
+        stdout = "" if stdout_omitted else raw_result.get("stdout", "")
         metrics: dict[str, Any] = {
             "suite": raw_result.get("suite"),
             "profile": raw_result.get("profile"),
@@ -204,9 +212,12 @@ class EvaluationService:
         }
         if raw_result["outcome"] != "passed":
             metrics["failure_reason"] = raw_result["outcome"]
+        for field in ("stdout_omitted_bytes", "stderr_omitted_bytes"):
+            if raw_result.get(field):
+                metrics[field] = raw_result[field]
         reserved = {
             *metrics, "failure_reason", "baseline", "compare_against",
-            "success_rate_source", "reported_success_rate",
+            "success_rate_source", "reported_success_rate", "stdout_omitted_bytes", "stderr_omitted_bytes",
         }
         for line in stdout.splitlines():
             parsed: Any
@@ -231,7 +242,7 @@ class EvaluationService:
             metrics["success_rate_source"] = "reported" if exit_success else "partial_report"
         else:
             metrics["success_rate"] = float(exit_success)
-            metrics["success_rate_source"] = "runner_exit"
+            metrics["success_rate_source"] = "truncated_stdout" if stdout_omitted else "runner_exit"
         if raw_result["outcome"] in {"timed_out", "launch_error"}:
             metrics["failures"] = 1
         metrics.setdefault("failures", 0 if exit_success else 1)
