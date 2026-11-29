@@ -73,13 +73,15 @@ class EvaluationService:
         result_path.write_text(json.dumps(raw_result, indent=2), encoding="utf-8")
         metrics = self._compute_metrics(raw_result, suite)
         metrics_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-        sbom_path = (
-            self._generate_sbom_snapshot(suite, run_id)
+        sbom_path, sbom_status = (
+            self._archive_sbom(suite, run_id)
             if raw_result["outcome"] in {"passed", "failed"}
-            else None
+            else (None, "runner_unavailable")
         )
         telemetry_path = self._write_telemetry_snapshot(suite, raw_result, metrics)
-        compliance_report = self._build_compliance_report(suite, metrics, sbom_path, telemetry_path)
+        compliance_report = self._build_compliance_report(
+            suite, metrics, sbom_path, sbom_status, telemetry_path
+        )
         compliance_path.write_text(json.dumps(compliance_report, indent=2), encoding="utf-8")
 
         export_metrics_csv(self._config.results_dir, self._config.analytics.metrics_csv)
@@ -102,7 +104,7 @@ class EvaluationService:
             },
         )
         self._dataset_manager.record_result(suite, run_id, metrics)
-        self._publish_governance_bundle(suite, compliance_report, issues)
+        self._publish_governance_bundle(suite, compliance_report, issues, sbom_path)
         return EvaluationResult(
             suite=suite_name,
             exit_code=raw_result["exit_code"],
@@ -191,6 +193,7 @@ class EvaluationService:
         suite: SuiteConfig,
         metrics: dict[str, Any],
         sbom_path: Optional[Path],
+        sbom_status: str,
         telemetry_path: Optional[Path],
     ) -> dict[str, Any]:
         return {
@@ -199,21 +202,52 @@ class EvaluationService:
             "schedule": suite.schedule,
             "metrics": metrics,
             "sbom": str(sbom_path) if sbom_path else None,
+            "sbom_evidence_status": sbom_status,
             "telemetry": str(telemetry_path) if telemetry_path else None,
             "postprocessors": suite.postprocessors,
         }
 
-    def _generate_sbom_snapshot(self, suite: SuiteConfig, run_id: str) -> Optional[Path]:
+    def _archive_sbom(self, suite: SuiteConfig, run_id: str) -> tuple[Path | None, str]:
+        if suite.sbom_source is None:
+            return None, "not_configured"
+        source = suite.dataset_path / suite.sbom_source
+        try:
+            data = source.read_bytes()
+        except FileNotFoundError:
+            return None, "missing"
+        except OSError:
+            return None, "unreadable"
+        if not self._is_cyclonedx(data):
+            return None, "invalid"
         sbom_dir = suite.artifacts_dir / "sbom"
         sbom_dir.mkdir(parents=True, exist_ok=True)
         sbom_path = sbom_dir / f"{suite.name}_{run_id}.json"
-        sbom_payload = {
-            "suite": suite.name,
-            "run_id": run_id,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-        }
-        sbom_path.write_text(json.dumps(sbom_payload, indent=2), encoding="utf-8")
-        return sbom_path
+        sbom_path.write_bytes(data)
+        return sbom_path, "provided"
+
+    @staticmethod
+    def _is_cyclonedx(data: bytes) -> bool:
+        try:
+            document = json.loads(data.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return False
+        return (
+            isinstance(document, dict)
+            and document.get("bomFormat") == "CycloneDX"
+            and isinstance(document.get("specVersion"), str)
+            and bool(document["specVersion"].strip())
+            and type(document.get("version")) is int
+            and document["version"] > 0
+            and isinstance(document.get("components"), list)
+            and all(
+                isinstance(component, dict)
+                and isinstance(component.get("name"), str)
+                and bool(component["name"].strip())
+                and isinstance(component.get("type"), str)
+                and bool(component["type"].strip())
+                for component in document["components"]
+            )
+        )
 
     def _write_telemetry_snapshot(self, suite: SuiteConfig, raw_result: dict[str, Any], metrics: dict[str, Any]) -> Optional[Path]:
         telemetry_dir = suite.artifacts_dir / "telemetry"
@@ -227,8 +261,18 @@ class EvaluationService:
         if not current:
             return
         sbom_dir = suite.artifacts_dir / "sbom"
-        previous_files = sorted(sbom_dir.glob(f"{suite.name}_*.json"))
-        prev = previous_files[-2] if len(previous_files) > 1 else None
+        previous_files = sorted(
+            (path for path in sbom_dir.glob(f"{suite.name}_*.json") if path.name < current.name),
+            reverse=True,
+        )
+        prev = None
+        for path in previous_files:
+            try:
+                if self._is_cyclonedx(path.read_bytes()):
+                    prev = path
+                    break
+            except OSError:
+                continue
         compare_dir = self._config.analytics.compare_dir
         compare_dir.mkdir(parents=True, exist_ok=True)
         output = compare_dir / f"{suite.name}_sbom_diff.json"
@@ -252,6 +296,10 @@ class EvaluationService:
     def _evaluate_compliance(self, report: dict[str, Any]) -> list[str]:
         return self._compliance_policy.evaluate(report)
 
-    def _publish_governance_bundle(self, suite: SuiteConfig, report: dict[str, Any], issues: list[str]) -> None:
+    def _publish_governance_bundle(
+        self, suite: SuiteConfig, report: dict[str, Any], issues: list[str], sbom_path: Path | None
+    ) -> None:
         bundle_path = self._config.governance_bundle_dir / f"{suite.name}_latest.json"
-        assemble_bundle(bundle_path, report, overrides=[{"issues": issues}] if issues else None)
+        assemble_bundle(
+            bundle_path, report, overrides=[{"issues": issues}] if issues else None, sbom_path=sbom_path
+        )

@@ -4,6 +4,8 @@
 
 `eval run` publishes raw output and metrics for runner failures, timeouts, and launch errors. It exits nonzero after writing the artifacts, preserving normal runner exit codes and using `124` for a timeout or `127` when the command could not start. The output records the outcome even if the runner wrote partial metrics. The governance policy rejects reports that record an unsuccessful evaluation. [Python subprocess timeouts](https://docs.python.org/3/library/subprocess.html#subprocess.TimeoutExpired)
 
+Set `sbom_source` in a suite's YAML config to a CycloneDX JSON file produced for the evaluated environment. A relative path is resolved from the suite's `dataset` directory. AURORA checks the document header and component entries, preserves the supplied bytes in the run artifacts, and embeds the document in the checksummed governance bundle. The compliance report records missing, invalid, or unconfigured evidence explicitly. This check establishes the document's basic shape. Use your producer's schema validation and provenance controls to establish its accuracy. [CycloneDX JSON reference](https://cyclonedx.org/docs/1.6/json/)
+
 ## Gate a SWE-bench candidate
 
 ```powershell

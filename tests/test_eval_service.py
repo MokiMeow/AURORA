@@ -13,6 +13,7 @@ from aurora.eval.config import (
     SuiteConfig,
 )
 from aurora.eval.service import EvaluationService
+from aurora.governance.integrity import verify_manifest
 
 
 class DummyProcess:
@@ -59,6 +60,12 @@ def config(tmp_path: Path) -> EvaluationConfig:
 
 
 def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
+    suite = config.suites["lite"]
+    suite.sbom_source = Path("real-sbom.json")
+    suite.dataset_path.mkdir(parents=True)
+    document = b'{"bomFormat":"CycloneDX", "specVersion":"1.6", "version":1, "components":[{"name":"demo","type":"library"}]}\n'
+    (suite.dataset_path / suite.sbom_source).write_bytes(document)
+
     def fake_run(*args, **kwargs):
         return DummyProcess()
 
@@ -70,7 +77,7 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     assert result.output_path.exists()
     assert result.metrics_path.exists()
     assert result.compliance_path.exists()
-    assert result.sbom_path and result.sbom_path.exists()
+    assert result.sbom_path and result.sbom_path.read_bytes() == document
     assert result.telemetry_path and result.telemetry_path.exists()
     assert (config.governance_bundle_dir / "lite_latest.json").exists()
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
@@ -78,6 +85,27 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     assert metrics["patch_correct"] == 3
     manifest = json.loads(config.dataset_manager.manifest_path.read_text(encoding="utf-8"))
     assert "lite" in manifest
+    bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
+    assert bundle["evaluation"]["sbom_evidence_status"] == "provided"
+    assert json.loads(bundle["sbom_status"]) == json.loads(document)
+    assert verify_manifest(bundle) == []
+
+
+@pytest.mark.parametrize("status", ["not_configured", "missing", "invalid"])
+def test_missing_or_invalid_sbom_is_not_reported_as_evidence(monkeypatch, config, status):
+    suite = config.suites["lite"]
+    if status != "not_configured":
+        suite.sbom_source = Path("supplied.json")
+        if status == "invalid":
+            suite.dataset_path.mkdir(parents=True)
+            (suite.dataset_path / suite.sbom_source).write_text('{"suite":"lite"}', encoding="utf-8")
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: DummyProcess())
+    result = EvaluationService(config).run("lite")
+    assert result.exit_code == 0 and result.sbom_path is None
+    bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
+    assert bundle["evaluation"]["sbom_evidence_status"] == status
+    assert "sbom_status" not in bundle
+    assert "Missing SBOM reference" in bundle["policy_overrides"][0]["issues"]
 
 
 @pytest.mark.parametrize(("outcome", "code"), [("timed_out", 124), ("launch_error", 127), ("failed", 7)])

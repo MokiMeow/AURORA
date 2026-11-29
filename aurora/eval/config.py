@@ -20,6 +20,7 @@ class SuiteConfig:
     baseline_metrics: Optional[Path]
     compare_against: Optional[str]
     postprocessors: Tuple[str, ...]
+    sbom_source: Path | None = None
 
 
 @dataclass(slots=True)

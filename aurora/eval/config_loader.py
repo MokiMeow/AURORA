@@ -28,6 +28,7 @@ def load_evaluation_config(path: Path) -> EvaluationConfig:
             baseline_metrics=Path(merged["baseline_metrics"]) if merged.get("baseline_metrics") else None,
             compare_against=merged.get("compare_against"),
             postprocessors=tuple(merged.get("postprocessors", ())),
+            sbom_source=Path(merged["sbom_source"]) if merged.get("sbom_source") else None,
         )
     dataset_section = data.get("dataset_manager", {})
     dataset_manager = DatasetManagerConfig(
