@@ -20,6 +20,7 @@ from aurora.files import write_atomic
 
 from ..governance.bundle import assemble_bundle
 from ..governance.compliance import CompliancePolicy
+from ..governance.integrity import file_sha256
 from ..governance.sbom import is_cyclonedx
 from ..planner.pdca import PDCAEntry
 from .analytics import diff_sbom, export_metrics_csv, generate_dashboard
@@ -52,6 +53,19 @@ class EvaluationResult:
     telemetry_path: Optional[Path]
     governance_bundle_path: Path | None = None
     governance_bundle_sha256: str | None = None
+
+    @property
+    def artifact_paths(self) -> dict[str, Path]:
+        paths = {
+            "raw": self.output_path,
+            "metrics": self.metrics_path,
+            "compliance": self.compliance_path,
+        }
+        if self.telemetry_path is not None:
+            paths["telemetry"] = self.telemetry_path
+        if self.sbom_path is not None:
+            paths["sbom"] = self.sbom_path
+        return paths
 
 
 class EvaluationService:
@@ -121,16 +135,7 @@ class EvaluationService:
             },
         )
         self._dataset_manager.record_result(suite, run_id, metrics)
-        governance_path, governance_digest = self._publish_governance_bundle(
-            suite, run_id, compliance_report, issues, sbom_path
-        )
-        try:
-            export_metrics_csv(self._config.results_dir, self._config.analytics.metrics_csv)
-            generate_dashboard(self._config.results_dir, self._config.analytics.dashboard_html)
-            self._diff_sbom(suite, sbom_path)
-        except (OSError, sqlite3.OperationalError, ValueError, TypeError):
-            LOGGER.warning("Could not refresh derived analytics for evaluation %s", run_id)
-        return EvaluationResult(
+        result = EvaluationResult(
             suite=suite_name,
             exit_code=raw_result["exit_code"],
             output_path=result_path,
@@ -138,9 +143,22 @@ class EvaluationService:
             compliance_path=compliance_path,
             sbom_path=sbom_path,
             telemetry_path=telemetry_path,
-            governance_bundle_path=governance_path,
-            governance_bundle_sha256=governance_digest,
         )
+        result.governance_bundle_path, result.governance_bundle_sha256 = self._publish_governance_bundle(
+            suite,
+            run_id,
+            compliance_report,
+            issues,
+            sbom_path,
+            {role: file_sha256(path) for role, path in result.artifact_paths.items()},
+        )
+        try:
+            export_metrics_csv(self._config.results_dir, self._config.analytics.metrics_csv)
+            generate_dashboard(self._config.results_dir, self._config.analytics.dashboard_html)
+            self._diff_sbom(suite, sbom_path)
+        except (OSError, sqlite3.OperationalError, ValueError, TypeError):
+            LOGGER.warning("Could not refresh derived analytics for evaluation %s", run_id)
+        return result
 
     @staticmethod
     def _run_command(suite: SuiteConfig) -> dict[str, Any]:
@@ -257,7 +275,7 @@ class EvaluationService:
         write_atomic(sbom_path, data)
         return sbom_path, "provided"
 
-    def _write_telemetry_snapshot(self, suite: SuiteConfig, raw_result: dict[str, Any], metrics: dict[str, Any]) -> Optional[Path]:
+    def _write_telemetry_snapshot(self, suite: SuiteConfig, raw_result: dict[str, Any], metrics: dict[str, Any]) -> Path:
         telemetry_dir = suite.artifacts_dir / "telemetry"
         telemetry_dir.mkdir(parents=True, exist_ok=True)
         telemetry_path = telemetry_dir / f"{suite.name}_{raw_result['run_id']}.jsonl"
@@ -311,10 +329,15 @@ class EvaluationService:
         report: dict[str, Any],
         issues: list[str],
         sbom_path: Path | None,
+        artifact_digests: dict[str, str],
     ) -> tuple[Path, str]:
         bundle_path = suite.artifacts_dir / f"{suite.name}_{run_id}_governance.json"
         assemble_bundle(
-            bundle_path, report, overrides=[{"issues": issues}] if issues else None, sbom_path=sbom_path
+            bundle_path,
+            report,
+            overrides=[{"issues": issues}] if issues else None,
+            sbom_path=sbom_path,
+            evaluation_artifact_digests=artifact_digests,
         )
         data = bundle_path.read_bytes()
         latest = self._config.governance_bundle_dir / f"{suite.name}_latest.json"

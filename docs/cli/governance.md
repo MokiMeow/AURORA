@@ -30,3 +30,15 @@ aurora-se governance verify artifacts/governance/bundle.json --expected-sha256 $
 Record the file digest in a trusted release record when publishing the bundle. At the receiving end, use the digest from that record with `verify --expected-sha256` or `policy --expected-sha256`. The expected digest covers the exact file bytes, including whitespace. The embedded manifest checks consistency between the bundle and its contents, and anyone who can edit the bundle can also regenerate that manifest.
 
 Manifest version 1 hashes each top-level section using SHA-256 over its JSON representation with sorted object keys, compact separators, and ASCII escapes. Array order is significant. The design draws on [the BagIt manifest format](https://www.rfc-editor.org/rfc/rfc8493.html#section-2.1.3) and [SLSA's artifact digest verification](https://slsa.dev/spec/v1.2/verifying-artifacts#step-1-check-slsa-build-level).
+
+## Verify an evaluation's transported files
+
+`eval run` prints an `artifacts` map alongside the bundle path and digest. Its run-specific bundle records the exact SHA-256 of each listed file. Copy those files with the bundle and pass every recorded role to `governance verify`. File paths can change during transport.
+
+```powershell
+aurora-se governance verify bundle.json --expected-sha256 $trustedDigest `
+    --artifact raw=raw.json --artifact metrics=metrics.json `
+    --artifact compliance=compliance.json --artifact telemetry=telemetry.jsonl
+```
+
+If the run archived an SBOM, also pass `--artifact sbom=inventory.json`. A missing, swapped, or changed run file fails this check. Bundles created before this inventory was introduced still support bundle-only verification. Keep the bundle digest in a trusted release record. The role digests bind bytes to that bundle and carry no independent signature or builder identity. [in-toto subject digests](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)

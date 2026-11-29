@@ -10,6 +10,10 @@ from typing import Any
 
 MANIFEST_KEY = "integrity"
 MANIFEST_VERSION = 1
+EVALUATION_ARTIFACTS_KEY = "evaluation_artifacts"
+EVALUATION_ARTIFACTS_VERSION = 1
+REQUIRED_ARTIFACT_ROLES = frozenset({"raw", "metrics", "compliance", "telemetry"})
+ARTIFACT_ROLES = REQUIRED_ARTIFACT_ROLES | {"sbom"}
 REQUIRED_SECTIONS = frozenset(
     {"evaluation", "policy_overrides", "ethics_charter", "slo_summary", "swe_bench_trends"}
 )
@@ -57,6 +61,58 @@ def verify_manifest(payload: dict[str, Any]) -> list[str]:
             issues.append(f"Missing digest for section {name!a}")
         elif digests[name] != _section_digest(value):
             issues.append(f"SHA-256 mismatch for section {name!a}")
+    return issues
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_evaluation_artifacts(payload: dict[str, Any], paths: dict[str, Path]) -> list[str]:
+    """Compare separately stored run files with the bundle's recorded role digests."""
+    if EVALUATION_ARTIFACTS_KEY not in payload:
+        return ["Missing evaluation artifact checksums"]
+    inventory = payload[EVALUATION_ARTIFACTS_KEY]
+    if (
+        not isinstance(inventory, dict)
+        or inventory.keys() != {"version", "sha256"}
+        or type(inventory["version"]) is not int
+        or inventory["version"] != EVALUATION_ARTIFACTS_VERSION
+    ):
+        return ["Malformed evaluation artifact checksums"]
+    digests = inventory["sha256"]
+    if (
+        not isinstance(digests, dict)
+        or not REQUIRED_ARTIFACT_ROLES <= digests.keys() <= ARTIFACT_ROLES
+        or not all(
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+            for value in digests.values()
+        )
+    ):
+        return ["Malformed evaluation artifact checksums"]
+    issues = [
+        f"Missing file for evaluation artifact {role!a}"
+        for role in sorted(digests.keys() - paths.keys())
+    ]
+    issues.extend(
+        f"Unexpected evaluation artifact role {role!a}"
+        for role in sorted(paths.keys() - digests.keys())
+    )
+    for role in sorted(digests.keys() & paths.keys()):
+        path = paths[role]
+        try:
+            if not path.is_file():
+                raise OSError("artifact must be a regular file")
+            actual = file_sha256(path)
+        except OSError:
+            issues.append(f"Could not read evaluation artifact {role!a}")
+        else:
+            if actual != digests[role]:
+                issues.append(f"SHA-256 mismatch for evaluation artifact {role!a}")
     return issues
 
 

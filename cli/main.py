@@ -57,7 +57,12 @@ from aurora.api import APIService
 from aurora.governance.bundle import assemble_bundle
 from aurora.governance.compliance import CompliancePolicy
 from aurora.governance.compliance_checklist import checklist_summary, load_checklist
-from aurora.governance.integrity import MANIFEST_KEY, read_bundle, verify_manifest
+from aurora.governance.integrity import (
+    MANIFEST_KEY,
+    read_bundle,
+    verify_evaluation_artifacts,
+    verify_manifest,
+)
 from aurora.governance.reports import (
     generate_governance_summary,
     generate_monthly_report,
@@ -796,9 +801,29 @@ def governance_verify(
     expected_sha256: Annotated[
         str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
     ] = None,
+    artifacts: list[str] = typer.Option(
+        [],
+        "--artifact",
+        metavar="ROLE=PATH",
+        help="Verify run files by role. Repeat for every role listed by eval run.",
+    ),
 ) -> None:
     """Verify the integrity manifest and optionally compare a trusted file digest."""
-    _load_governance_payload(bundle, expected_sha256, require_integrity=True)
+    payload = _load_governance_payload(bundle, expected_sha256, require_integrity=True)
+    if artifacts:
+        paths: dict[str, Path] = {}
+        for artifact in artifacts:
+            role, _, path = artifact.partition("=")
+            if not role or not path or role in paths:
+                raise typer.BadParameter("Supply each role once as ROLE=PATH", param_hint="--artifact")
+            paths[role] = Path(path)
+        issues = verify_evaluation_artifacts(payload, paths)
+        if issues:
+            typer.echo("Evaluation artifact verification failed", err=True)
+            for issue in issues:
+                typer.echo(f"- {issue}", err=True)
+            raise typer.Exit(code=1)
+        typer.echo("Evaluation artifact checksums match.")
     typer.echo("Governance bundle section checksums match.")
     if expected_sha256 is not None:
         typer.echo("Bundle matches the expected file SHA-256.")
@@ -1139,7 +1164,8 @@ def eval_run(
     service = EvaluationService(config)
     result = service.run(suite)
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
-    output = {"exit_code": result.exit_code, "metrics": metrics}
+    artifacts = {role: str(path) for role, path in result.artifact_paths.items()}
+    output = {"exit_code": result.exit_code, "metrics": metrics, "artifacts": artifacts}
     if result.governance_bundle_path is not None:
         output["governance_bundle"] = str(result.governance_bundle_path)
         output["governance_bundle_sha256"] = result.governance_bundle_sha256

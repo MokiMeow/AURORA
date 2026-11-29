@@ -10,7 +10,12 @@ from typing import Any
 
 from aurora.files import write_atomic
 
-from .integrity import MANIFEST_KEY, build_manifest
+from .integrity import (
+    EVALUATION_ARTIFACTS_KEY,
+    EVALUATION_ARTIFACTS_VERSION,
+    MANIFEST_KEY,
+    build_manifest,
+)
 
 
 @dataclass(slots=True)
@@ -98,8 +103,14 @@ def render_bundle_payload(artifacts: GovernanceArtifacts) -> dict[str, Any]:
 def save_bundle(
     output_path: Path,
     artifacts: GovernanceArtifacts,
+    evaluation_artifact_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = render_bundle_payload(artifacts)
+    if evaluation_artifact_digests is not None:
+        payload[EVALUATION_ARTIFACTS_KEY] = {
+            "version": EVALUATION_ARTIFACTS_VERSION,
+            "sha256": evaluation_artifact_digests,
+        }
     payload[MANIFEST_KEY] = build_manifest(payload)
     encoded = json.dumps(payload, indent=2, allow_nan=False).encode("utf-8")
     write_atomic(output_path, encoded)

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,9 @@ def test_governance_bundle_and_policy(tmp_path: Path) -> None:
     expected = ["--expected-sha256", digest]
     verify_args = ["governance", "verify", str(bundle_dest)]
     assert runner.invoke(app, [*verify_args, *expected]).exit_code == 0
+    legacy_artifact = runner.invoke(app, [*verify_args, "--artifact", f"raw={evaluation}"])
+    assert legacy_artifact.exit_code == 1
+    assert "Missing evaluation artifact checksums" in legacy_artifact.output
 
     policy_args = ["governance", "policy", str(bundle_dest), "--require-integrity"]
     assert runner.invoke(app, [*policy_args, *expected]).exit_code == 0
@@ -86,6 +90,59 @@ def test_governance_policy_legacy_and_duplicate_fields(tmp_path: Path) -> None:
     duplicate = runner.invoke(app, args)
     assert duplicate.exit_code == 1
     assert "Duplicate JSON field 'sbom'" in duplicate.output
+
+
+def test_governance_verify_rejects_swapped_run_artifact(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "eval.yaml"
+    config.write_text(
+        json.dumps(
+            {
+                "suites": {
+                    "fixture": {
+                        "dataset": "dataset",
+                        "command": [sys.executable, "-c", "print('BIAS_SCORE=0.1')"],
+                        "sbom_source": "sbom.json",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "sbom.json").write_text(
+        '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,'
+        '"components":[{"type":"library","name":"fixture"}]}',
+        encoding="utf-8",
+    )
+    command = ["eval", "run", "fixture", "--config", str(config)]
+    first_result = runner.invoke(app, command)
+    second_result = runner.invoke(app, command)
+    assert first_result.exit_code == second_result.exit_code == 0
+    first, _ = json.JSONDecoder().raw_decode(first_result.output)
+    second, _ = json.JSONDecoder().raw_decode(second_result.output)
+    check = [
+        "governance",
+        "verify",
+        first["governance_bundle"],
+        "--expected-sha256",
+        first["governance_bundle_sha256"],
+    ]
+    original = first["artifacts"]
+    assert set(original) == {"raw", "metrics", "compliance", "telemetry", "sbom"}
+
+    def verify(files):
+        flags = [part for role, path in files.items() for part in ("--artifact", f"{role}={path}")]
+        return runner.invoke(app, [*check, *flags])
+
+    assert verify(original).exit_code == 0
+    swapped = verify({**original, "raw": second["artifacts"]["raw"]})
+    assert swapped.exit_code == 1
+    assert "SHA-256 mismatch for evaluation artifact 'raw'" in swapped.output
+    missing = verify({role: path for role, path in original.items() if role != "sbom"})
+    assert missing.exit_code == 1
+    assert "Missing file for evaluation artifact 'sbom'" in missing.output
 
 
 def test_governance_compliance() -> None:
