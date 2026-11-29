@@ -8,7 +8,7 @@
 aurora-se eval gate logs/evaluation/baseline/results.json logs/evaluation/candidate/results.json
 ```
 
-The gate reads the two SWE-bench run summaries offline. Both reports must grade every declared instance and contain identical instance IDs. Missing predictions, empty patches, errors, duplicate IDs, and flagged infrastructure or ambiguous failures invalidate the comparison. If the cohorts differ, the JSON lists the IDs unique to each cohort. Use reports from the same benchmark revision and scoring configuration. The summaries do not establish those properties by themselves. [SWE-bench result fields](https://www.swebench.com/SWE-bench/guides/evaluation/#understanding-evaluation-results)
+The gate reads the two SWE-bench run summaries offline. Both reports must grade every declared instance and contain identical instance IDs. Missing predictions, empty patches, errors, duplicate IDs, and flagged infrastructure or ambiguous failures invalidate the comparison. If the cohorts differ, the JSON lists the IDs unique to each cohort. A valid comparison with neither pin reports `comparability.mode: legacy_unpinned`. [SWE-bench result fields](https://www.swebench.com/SWE-bench/guides/evaluation/#understanding-evaluation-results)
 
 The JSON output lists which instances improved or regressed, counts stable outcomes, and reports an exact two-sided McNemar p-value for the discordant pairs. The p-value describes statistical evidence under the independent-pairs assumption. The release verdict uses the explicit case budget, which defaults to zero regressions. Set `--max-regressions N` if your release policy permits a larger budget. Improvements never cancel a regression. [NIST McNemar test](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/mcnemar.htm)
 
@@ -19,3 +19,18 @@ The JSON output lists which instances improved or regressed, counts stable outco
 | `2` | Inputs could not be compared |
 
 Run `python -m pytest tests/test_eval_gate.py` for examples including an improved overall score with one case regression and two reports with different instance IDs.
+
+## Require matching benchmark inputs in CI
+
+The SWE-bench runners are provisioned separately from AURORA. Have the trusted producing job record the exact dataset snapshot file passed to the harness and a grader lock file covering the harness commit, relevant grader flags, and immutable image digests where applicable. Generate each sidecar from that run's actual inputs and preserve it with the run summary in the CI artifact store. [SWE-bench harness options](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/run_evaluation.py), [Dataset revisions](https://huggingface.co/docs/datasets/loading), [Image digests](https://docs.docker.com/dhi/explore/security-concepts/digests/)
+
+```powershell
+aurora-se eval pin baseline/results.json --dataset baseline/dataset.json --grader baseline/grader.lock |
+    Set-Content -Encoding Ascii baseline/results.pin.json
+aurora-se eval pin candidate/results.json --dataset candidate/dataset.json --grader candidate/grader.lock |
+    Set-Content -Encoding Ascii candidate/results.pin.json
+aurora-se eval gate baseline/results.json candidate/results.json --require-pins `
+    --baseline-pin baseline/results.pin.json --candidate-pin candidate/results.pin.json
+```
+
+The SHA-256 sidecar binds the exact summary bytes to the hashes of the two supplied files. The gate rejects a single pin, a stale summary digest, or differing dataset or grader hashes. Matching pins report `comparability.mode: matching_pins`. Pins are unsigned and can be regenerated. They record the producer's choice of input files, so their value depends on the producer, the completeness of the grader lock, and the integrity of the artifact store.

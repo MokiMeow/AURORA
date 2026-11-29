@@ -1,7 +1,11 @@
 """Pair fully graded SWE-bench runs and check their regression budget."""
 
+import hashlib
 import json
+import re
 from pathlib import Path
+
+PIN_DIGEST_FIELDS = {"report_sha256", "dataset_sha256", "grader_sha256"}
 
 
 def _distinct_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -13,8 +17,8 @@ def _distinct_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def _graded_cases(path: Path) -> tuple[set[str], set[str]]:
-    report = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_distinct_fields)
+def _graded_cases(data: bytes) -> tuple[set[str], set[str]]:
+    report = json.loads(data.decode("utf-8"), object_pairs_hook=_distinct_fields)
     if not isinstance(report, dict):
         raise TypeError("Expected a SWE-bench run summary object")
     groups: dict[str, set[str]] = {}
@@ -69,18 +73,68 @@ def _exact_p_value(improvements: int, regressions: int) -> float:
     return min(1.0, (2 * tail) / (1 << discordant))
 
 
-def compare_swebench_runs(baseline: Path, candidate: Path, max_regressions: int) -> dict:
+def _file_sha256(path: Path) -> str:
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def build_evaluation_pin(report: Path, dataset: Path, grader: Path) -> dict:
+    """Bind a run summary to operator-selected immutable benchmark inputs."""
+    return {
+        "version": 1,
+        "report_sha256": _file_sha256(report),
+        "dataset_sha256": _file_sha256(dataset),
+        "grader_sha256": _file_sha256(grader),
+    }
+
+
+def _verify_pin(path: Path, summary: bytes) -> dict:
+    pin = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_distinct_fields)
+    if not isinstance(pin, dict) or pin.keys() != PIN_DIGEST_FIELDS | {"version"}:
+        raise ValueError("Expected a versioned evaluation pin object")
+    if type(pin["version"]) is not int or pin["version"] != 1:
+        raise ValueError("Unsupported evaluation pin version")
+    if any(
+        not isinstance(pin[field], str) or not re.fullmatch(r"[0-9a-f]{64}", pin[field])
+        for field in PIN_DIGEST_FIELDS
+    ):
+        raise ValueError("Invalid SHA-256 field in evaluation pin")
+    if pin["report_sha256"] != hashlib.sha256(summary).hexdigest():
+        raise ValueError("Pinned SHA-256 does not match the run summary bytes")
+    return pin
+
+
+def _read_run(
+    path: Path, pin_path: Path | None, label: str
+) -> tuple[set[str], set[str], dict | None]:
+    try:
+        summary = path.read_bytes()
+        pin = _verify_pin(pin_path, summary) if pin_path is not None else None
+        resolved, unresolved = _graded_cases(summary)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"{label} report: {exc}") from exc
+    return resolved, unresolved, pin
+
+
+def compare_swebench_runs(
+    baseline: Path,
+    candidate: Path,
+    max_regressions: int,
+    *,
+    baseline_pin: Path | None = None,
+    candidate_pin: Path | None = None,
+    require_pins: bool = False,
+) -> dict:
     """Return a deterministic verdict and case-ID changes for the same graded cohort."""
     if max_regressions < 0:
         raise ValueError("The regression budget must be nonnegative")
-    try:
-        base_pass, base_fail = _graded_cases(baseline)
-    except (OSError, ValueError, TypeError, RecursionError) as exc:
-        raise ValueError(f"Baseline report: {exc}") from exc
-    try:
-        new_pass, new_fail = _graded_cases(candidate)
-    except (OSError, ValueError, TypeError, RecursionError) as exc:
-        raise ValueError(f"Candidate report: {exc}") from exc
+    if (baseline_pin is None) != (candidate_pin is None) or (require_pins and baseline_pin is None):
+        raise ValueError("Both baseline and candidate pins are required")
+    base_pass, base_fail, base_pin = _read_run(baseline, baseline_pin, "Baseline")
+    new_pass, new_fail, new_pin = _read_run(candidate, candidate_pin, "Candidate")
 
     base_ids, new_ids = base_pass | base_fail, new_pass | new_fail
     if base_ids != new_ids:
@@ -93,6 +147,16 @@ def compare_swebench_runs(baseline: Path, candidate: Path, max_regressions: int)
 
     improved = sorted(base_fail & new_pass)
     regressed = sorted(base_pass & new_fail)
+    comparability = {"mode": "legacy_unpinned"}
+    if base_pin is not None and new_pin is not None:
+        for field, label in (
+            ("dataset_sha256", "dataset snapshot"),
+            ("grader_sha256", "grader file"),
+        ):
+            if base_pin[field] != new_pin[field]:
+                raise ValueError(f"Pinned {label} differs between baseline and candidate")
+            comparability[field] = base_pin[field]
+        comparability["mode"] = "matching_pins"
     return {
         "status": "pass" if len(regressed) <= max_regressions else "fail",
         "case_count": len(base_ids),
@@ -104,4 +168,5 @@ def compare_swebench_runs(baseline: Path, candidate: Path, max_regressions: int)
         "regressed_ids": regressed,
         "max_regressions": max_regressions,
         "mcnemar_exact_p_value": _exact_p_value(len(improved), len(regressed)),
+        "comparability": comparability,
     }

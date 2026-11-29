@@ -39,7 +39,7 @@ from aurora.learn.federation import FederationConfig
 from aurora.eval.analytics import generate_dashboard, load_metrics
 from aurora.eval.compare import compare_metrics
 from aurora.eval.config_loader import load_evaluation_config
-from aurora.eval.gate import compare_swebench_runs
+from aurora.eval.gate import build_evaluation_pin, compare_swebench_runs
 from aurora.eval.service import EvaluationService
 from aurora.learn.cli import list_adapters, publish_adapter, rollback_adapter, sync_adapter
 from aurora.telemetry.errors import ErrorLogger
@@ -1140,15 +1140,36 @@ def eval_compare(
     typer.echo(json.dumps(diff, indent=2))
 
 
+@eval_app.command("pin")
+def eval_pin(
+    report: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    dataset: Annotated[Path, typer.Option("--dataset", exists=True, dir_okay=False)],
+    grader: Annotated[Path, typer.Option("--grader", exists=True, dir_okay=False)],
+) -> None:
+    """Print SHA-256 pins for a run summary and its selected benchmark files."""
+    try:
+        pin = build_evaluation_pin(report, dataset, grader)
+    except OSError as exc:
+        typer.echo(f"Could not read evaluation pin inputs: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(pin, indent=2))
+
+
 @eval_app.command("gate")
 def eval_gate(
     baseline: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     candidate: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     max_regressions: Annotated[int, typer.Option("--max-regressions", min=0)] = 0,
+    baseline_pin: Annotated[Path | None, typer.Option("--baseline-pin", exists=True, dir_okay=False)] = None,
+    candidate_pin: Annotated[Path | None, typer.Option("--candidate-pin", exists=True, dir_okay=False)] = None,
+    require_pins: Annotated[bool, typer.Option("--require-pins")] = False,
 ) -> None:
     """Check case-level regressions across two SWE-bench results.json summaries."""
     try:
-        report = compare_swebench_runs(baseline, candidate, max_regressions)
+        report = compare_swebench_runs(
+            baseline, candidate, max_regressions, baseline_pin=baseline_pin,
+            candidate_pin=candidate_pin, require_pins=require_pins,
+        )
     except ValueError as exc:
         typer.echo(json.dumps({"status": "invalid", "reason": str(exc)}))
         raise typer.Exit(code=2) from exc
