@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any
+
+from aurora.files import write_atomic
+
+from .integrity import (
+    EVALUATION_ARTIFACTS_KEY,
+    EVALUATION_ARTIFACTS_VERSION,
+    MANIFEST_KEY,
+    build_manifest,
+)
 
 
 @dataclass(slots=True)
 class GovernanceArtifacts:
     evaluation: dict[str, Any]
-    policy_overrides: List[dict[str, Any]]
+    policy_overrides: list[dict[str, Any]]
     ethics_charter: str
     slo_summary: str
     alert_rules: str | None
@@ -73,8 +83,8 @@ def assemble_artifacts(
     )
 
 
-def render_bundle_payload(artifacts: GovernanceArtifacts) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
+def render_bundle_payload(artifacts: GovernanceArtifacts) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "evaluation": artifacts.evaluation,
         "policy_overrides": artifacts.policy_overrides,
         "ethics_charter": artifacts.ethics_charter,
@@ -93,8 +103,15 @@ def render_bundle_payload(artifacts: GovernanceArtifacts) -> Dict[str, Any]:
 def save_bundle(
     output_path: Path,
     artifacts: GovernanceArtifacts,
+    evaluation_artifact_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = render_bundle_payload(artifacts)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if evaluation_artifact_digests is not None:
+        payload[EVALUATION_ARTIFACTS_KEY] = {
+            "version": EVALUATION_ARTIFACTS_VERSION,
+            "sha256": evaluation_artifact_digests,
+        }
+    payload[MANIFEST_KEY] = build_manifest(payload)
+    encoded = json.dumps(payload, indent=2, allow_nan=False).encode("utf-8")
+    write_atomic(output_path, encoded)
     return payload

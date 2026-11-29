@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+DEFAULT_LOG_CAPTURE_BYTES = 1024 * 1024
+MAX_LOG_CAPTURE_BYTES = 16 * DEFAULT_LOG_CAPTURE_BYTES
+
 
 @dataclass(slots=True)
 class SuiteConfig:
@@ -20,6 +23,15 @@ class SuiteConfig:
     baseline_metrics: Optional[Path]
     compare_against: Optional[str]
     postprocessors: Tuple[str, ...]
+    sbom_source: Path | None = None
+    log_capture_bytes: int = DEFAULT_LOG_CAPTURE_BYTES
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.log_capture_bytes) is not int
+            or not 1 <= self.log_capture_bytes <= MAX_LOG_CAPTURE_BYTES
+        ):
+            raise ValueError(f"log_capture_bytes must be an integer from 1 to {MAX_LOG_CAPTURE_BYTES}")
 
 
 @dataclass(slots=True)

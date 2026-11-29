@@ -47,4 +47,7 @@ suites:
     )
     result = runner.invoke(app, ["eval", "report", "--config", str(config_path), "--suite", "lite", "--limit", "1", "--skip-dashboard"])
     assert result.exit_code == 0
-    assert "lite" in result.stdout
+    record, = json.loads(result.stdout)
+    assert record["suite"] == "lite"
+    assert record["success_rate_source"] == "legacy_unclassified"
+    assert record["reported_success_rate"] is None

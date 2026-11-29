@@ -22,6 +22,8 @@ def assemble_bundle(
     sbom_path: Path | None = None,
     cve_path: Path | None = None,
     alert_rules_path: Path | None = None,
+    *,
+    evaluation_artifact_digests: dict[str, str] | None = None,
 ) -> GovernanceBundle:
     bundle_dir = output_path.parent
     bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -32,5 +34,5 @@ def assemble_bundle(
         cve_path=cve_path,
         alert_rules_path=alert_rules_path,
     )
-    payload = save_bundle(output_path, artifacts)
+    payload = save_bundle(output_path, artifacts, evaluation_artifact_digests)
     return GovernanceBundle(output_path=output_path, payload=payload)

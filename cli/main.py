@@ -9,7 +9,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Annotated, Any, Iterable
 
 import typer
 import yaml
@@ -39,6 +39,7 @@ from aurora.learn.federation import FederationConfig
 from aurora.eval.analytics import generate_dashboard, load_metrics
 from aurora.eval.compare import compare_metrics
 from aurora.eval.config_loader import load_evaluation_config
+from aurora.eval.gate import build_evaluation_pin, compare_swebench_runs
 from aurora.eval.service import EvaluationService
 from aurora.learn.cli import list_adapters, publish_adapter, rollback_adapter, sync_adapter
 from aurora.telemetry.errors import ErrorLogger
@@ -56,6 +57,12 @@ from aurora.api import APIService
 from aurora.governance.bundle import assemble_bundle
 from aurora.governance.compliance import CompliancePolicy
 from aurora.governance.compliance_checklist import checklist_summary, load_checklist
+from aurora.governance.integrity import (
+    MANIFEST_KEY,
+    read_bundle,
+    verify_evaluation_artifacts,
+    verify_manifest,
+)
 from aurora.governance.reports import (
     generate_governance_summary,
     generate_monthly_report,
@@ -363,7 +370,7 @@ def learn(
 def autopilot(
     task: str = typer.Option(..., "--task", help="Task description to execute."),
     dry_run: bool = typer.Option(True, "--dry-run/--no-dry-run", help="Skip evaluation and executor side effects."),
-    require_confirm: bool = typer.Option(False, "--require-confirm/--no-confirm", help="Prompt before applying changes."),
+    require_confirm: bool = typer.Option(False, "--require-confirm/--no-confirm", help="Prompt before the apply phase."),
     plan_config: Path = typer.Option(Path("configs/model.yaml"), "--plan-config", exists=True),
     executor_config: Path = typer.Option(Path("configs/ci_profiles.yaml"), "--executor-config", exists=True),
     reward_config: Path = typer.Option(Path("configs/reward.yaml"), "--reward-config", exists=True),
@@ -375,7 +382,7 @@ def autopilot(
         None,
         "--max-iterations",
         min=1,
-        help="Maximum number of PDCA cycles before stopping.",
+        help="Maximum number of phases before stopping.",
     ),
     max_cost: float | None = typer.Option(
         None,
@@ -398,7 +405,7 @@ def autopilot(
     service = AutopilotService(config)
 
     def _confirm() -> bool:
-        return typer.confirm("Continue to apply changes?")
+        return typer.confirm("Continue to the apply phase?")
 
     report = service.run(
         task=task,
@@ -410,6 +417,8 @@ def autopilot(
         seed=seed,
     )
     _render_autopilot_report(report, output_format.lower())
+    if report.evaluation_exit_code:
+        raise typer.Exit(code=_process_exit_status(report.evaluation_exit_code))
 
 
 @session_app.command("start")
@@ -743,35 +752,117 @@ def governance_bundle(
 ) -> None:
     """Assemble a governance bundle from the latest evaluation artifacts."""
 
-    evaluation_report = json.loads(evaluation.read_text(encoding="utf-8"))
-    overrides_payload = []
-    if overrides:
-        overrides_payload = json.loads(overrides.read_text(encoding="utf-8"))
-    bundle = assemble_bundle(
-        output,
-        evaluation_report,
-        overrides_payload,
-        sbom_path=sbom,
-        cve_path=cve_report,
-        alert_rules_path=alert_rules,
-    )
+    try:
+        evaluation_report = read_bundle(evaluation)
+        overrides_payload = json.loads(overrides.read_text(encoding="utf-8")) if overrides else None
+        if overrides_payload is None:
+            overrides_payload = []
+        if not isinstance(overrides_payload, list) or any(
+            not isinstance(item, dict) for item in overrides_payload
+        ):
+            raise TypeError("Policy overrides must be a JSON array of objects")
+        bundle = assemble_bundle(
+            output,
+            evaluation_report,
+            overrides_payload,
+            sbom_path=sbom,
+            cve_path=cve_report,
+            alert_rules_path=alert_rules,
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        typer.echo(f"Could not assemble governance bundle: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     typer.echo(f"Governance bundle written to {bundle.output_path}")
+
+
+def _load_governance_payload(
+    path: Path, expected_sha256: str | None, require_integrity: bool
+) -> dict[str, Any]:
+    try:
+        payload = read_bundle(path, expected_sha256)
+        issues = (
+            verify_manifest(payload)
+            if require_integrity or expected_sha256 is not None or MANIFEST_KEY in payload
+            else []
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        issues = [str(exc)]
+    if issues:
+        typer.echo("Governance bundle verification failed", err=True)
+        for issue in issues:
+            typer.echo(f"- {issue}", err=True)
+        raise typer.Exit(code=1)
+    return payload
+
+
+@governance_app.command("verify")
+def governance_verify(
+    bundle: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="Governance bundle JSON.")],
+    expected_sha256: Annotated[
+        str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
+    ] = None,
+    artifacts: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--artifact",
+            metavar="ROLE=PATH",
+            help="Verify run files by role. Repeat for every role listed by eval run.",
+        ),
+    ] = None,
+) -> None:
+    """Verify the integrity manifest and optionally compare a trusted file digest."""
+    payload = _load_governance_payload(bundle, expected_sha256, require_integrity=True)
+    if artifacts:
+        paths: dict[str, Path] = {}
+        for artifact in artifacts:
+            role, _, path = artifact.partition("=")
+            if not role or not path or role in paths:
+                raise typer.BadParameter("Supply each role once as ROLE=PATH", param_hint="--artifact")
+            paths[role] = Path(path)
+        issues = verify_evaluation_artifacts(payload, paths)
+        if issues:
+            typer.echo("Evaluation artifact verification failed", err=True)
+            for issue in issues:
+                typer.echo(f"- {issue}", err=True)
+            raise typer.Exit(code=1)
+        typer.echo("Evaluation artifact checksums match.")
+    typer.echo("Governance bundle section checksums match.")
+    if expected_sha256 is not None:
+        typer.echo("Bundle matches the expected file SHA-256.")
 
 
 @governance_app.command("policy")
 def governance_policy(
-    report: Path = typer.Argument(..., exists=True, help="Evaluation report JSON to validate."),
+    report: Path = typer.Argument(..., exists=True, dir_okay=False, help="Governance bundle or evaluation JSON."),
     max_bias: float = typer.Option(0.05, "--max-bias"),
     require_sbom: bool = typer.Option(True, "--require-sbom/--no-require-sbom"),
+    require_integrity: Annotated[
+        bool, typer.Option("--require-integrity", help="Require a valid bundle integrity manifest.")
+    ] = False,
+    expected_sha256: Annotated[
+        str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
+    ] = None,
+    require_sbom_evidence: Annotated[
+        bool, typer.Option("--require-sbom-evidence", help="Require an embedded CycloneDX inventory.")
+    ] = False,
+    require_evaluation_evidence: Annotated[
+        bool, typer.Option("--require-evaluation-evidence", help="Require a recorded successful exit and bias score.")
+    ] = False,
 ) -> None:
     """Evaluate governance report against compliance policy."""
 
-    policy = CompliancePolicy(max_bias_score=max_bias, require_sbom=require_sbom)
-    payload = json.loads(report.read_text(encoding="utf-8"))
+    if not 0 <= max_bias <= 1:
+        raise typer.BadParameter("Must be between 0 and 1", param_hint="--max-bias")
+    policy = CompliancePolicy(
+        max_bias_score=max_bias, require_sbom=require_sbom,
+        require_sbom_evidence=require_sbom_evidence,
+        require_evaluation_evidence=require_evaluation_evidence,
+    )
+    payload = _load_governance_payload(report, expected_sha256, require_integrity)
     evaluation = payload.get("evaluation", payload)
     if isinstance(evaluation, dict) and "sbom" not in evaluation and "evaluation" in evaluation:
         evaluation = evaluation.get("evaluation", evaluation)
-    issues = policy.evaluate(evaluation)
+    issues = policy.evaluate(evaluation, embedded_sbom=payload.get("sbom_status"))
     if issues:
         typer.echo("Policy issues detected:")
         for issue in issues:
@@ -1075,8 +1166,15 @@ def eval_run(
     service = EvaluationService(config)
     result = service.run(suite)
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
-    typer.echo(json.dumps({"exit_code": result.exit_code, "metrics": metrics}, indent=2))
+    artifacts = {role: str(path) for role, path in result.artifact_paths.items()}
+    output = {"exit_code": result.exit_code, "metrics": metrics, "artifacts": artifacts}
+    if result.governance_bundle_path is not None:
+        output["governance_bundle"] = str(result.governance_bundle_path)
+        output["governance_bundle_sha256"] = result.governance_bundle_sha256
+    typer.echo(json.dumps(output, indent=2))
     typer.echo(f"Artifacts stored under {result.output_path.parent}")
+    if result.exit_code:
+        raise typer.Exit(code=_process_exit_status(result.exit_code))
 
 
 @eval_app.command("compare")
@@ -1088,6 +1186,53 @@ def eval_compare(
 
     diff = compare_metrics(run_a, run_b)
     typer.echo(json.dumps(diff, indent=2))
+
+
+@eval_app.command("pin")
+def eval_pin(
+    report: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    dataset: Annotated[Path, typer.Option("--dataset", exists=True, dir_okay=False)],
+    grader: Annotated[Path, typer.Option("--grader", exists=True, dir_okay=False)],
+) -> None:
+    """Print SHA-256 pins for a run summary and its selected benchmark files."""
+    try:
+        pin = build_evaluation_pin(report, dataset, grader)
+    except OSError as exc:
+        typer.echo(f"Could not read evaluation pin inputs: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(pin, indent=2))
+
+
+@eval_app.command("gate")
+def eval_gate(
+    baseline: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    candidate: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    max_regressions: Annotated[int, typer.Option("--max-regressions", min=0)] = 0,
+    baseline_pin: Annotated[Path | None, typer.Option("--baseline-pin", exists=True, dir_okay=False)] = None,
+    candidate_pin: Annotated[Path | None, typer.Option("--candidate-pin", exists=True, dir_okay=False)] = None,
+    require_pins: Annotated[bool, typer.Option("--require-pins")] = False,
+    dataset: Annotated[
+        Path | None,
+        typer.Option(
+            "--dataset", exists=True, dir_okay=False,
+            help="Check both cohorts against this local SWE-bench JSON or JSONL snapshot.",
+        ),
+    ] = None,
+) -> None:
+    """Check case-level regressions across two SWE-bench results.json summaries."""
+    try:
+        report = compare_swebench_runs(
+            baseline, candidate, max_regressions, baseline_pin=baseline_pin,
+            candidate_pin=candidate_pin, require_pins=require_pins, dataset=dataset,
+        )
+    except ValueError as exc:
+        typer.echo(json.dumps({"status": "invalid", "reason": str(exc)}))
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(report, indent=2))
+    if report["status"] == "fail":
+        raise typer.Exit(code=1)
+    if report["status"] == "invalid":
+        raise typer.Exit(code=2)
 
 
 @eval_app.command("report")
@@ -1107,7 +1252,7 @@ def eval_report(
     if suite is not None:
         df = df[df["suite"] == suite]
     summary = df.tail(limit)
-    typer.echo(json.dumps(summary.to_dict(orient="records"), indent=2))
+    typer.echo(summary.to_json(orient="records", indent=2, double_precision=15))
     if refresh_dashboard:
         generate_dashboard(config.results_dir, config.analytics.dashboard_html)
         typer.echo(f"Dashboard refreshed at {config.analytics.dashboard_html}")
@@ -1232,6 +1377,8 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
         "duration_seconds": round(report.duration_seconds, 3),
         "estimated_tokens": report.estimated_tokens,
         "artifacts": artifacts,
+        "evaluation_outcome": report.evaluation_outcome,
+        "evaluation_exit_code": report.evaluation_exit_code,
     }
     if fmt == "json":
         typer.echo(json.dumps(payload, indent=2))
@@ -1242,6 +1389,7 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
             f"- Task: {payload['task']}",
             f"- Duration: {payload['duration_seconds']}s",
             f"- Estimated tokens: {payload['estimated_tokens']}",
+            f"- Evaluation: {report.evaluation_outcome}",
             "## Steps",
         ]
         lines.extend(f"- {step}" for step in report.steps)
@@ -1250,6 +1398,7 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
         typer.echo("\n".join(lines))
         return
     typer.echo(f"Autopilot run {payload['run_id']} completed in {payload['duration_seconds']}s")
+    typer.echo(f"Evaluation outcome: {report.evaluation_outcome}")
     typer.echo("Steps:")
     for step in report.steps:
         typer.echo(f"- {step}")
@@ -1257,6 +1406,11 @@ def _render_autopilot_report(report: AutopilotReport, fmt: str) -> None:
     for name, path in artifacts.items():
         typer.echo(f"- {name}: {path}")
     typer.echo(f"Estimated tokens: {report.estimated_tokens}")
+
+
+def _process_exit_status(exit_code: int) -> int:
+    code = 128 - exit_code if exit_code < 0 else exit_code
+    return code if code <= 255 else 1
 
 def entrypoint() -> None:
     app()

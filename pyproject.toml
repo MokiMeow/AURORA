@@ -56,6 +56,8 @@ packages = ["aurora", "cli"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "configs" = "aurora/resources/configs"
+"docs/governance/ethics_charter.md" = "aurora/resources/docs/governance/ethics_charter.md"
+"docs/operations/SLOs.md" = "aurora/resources/docs/operations/SLOs.md"
 "policies" = "aurora/resources/policies"
 "prompts" = "aurora/resources/prompts"
 "queries" = "aurora/resources/queries"
@@ -87,6 +89,10 @@ learn = [
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.lint]
+# Keep the original CI rule selection explicit across Ruff upgrades.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
 minversion = "8.2"
