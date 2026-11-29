@@ -25,6 +25,10 @@ def test_wheel_contains_runtime_resources_and_license(tmp_path: Path) -> None:
 
     with zipfile.ZipFile(wheel_path) as archive:
         names = archive.namelist()
+        for relative_path in ("docs/governance/ethics_charter.md", "docs/operations/SLOs.md"):
+            assert archive.read(f"aurora/resources/{relative_path}") == (
+                PROJECT_ROOT / relative_path
+            ).read_bytes()
 
     for tree_name in RESOURCE_TREES:
         prefix = f"aurora/resources/{tree_name}/"

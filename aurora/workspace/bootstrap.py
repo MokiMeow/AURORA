@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any
 
 RESOURCE_TREES = ("configs", "policies", "prompts", "queries", "scripts")
+RESOURCE_FILES = (
+    Path("docs/governance/ethics_charter.md"),
+    Path("docs/operations/SLOs.md"),
+)
 RUNTIME_DIRECTORIES = ("artifacts", "telemetry", "experience")
 
 
@@ -37,6 +41,18 @@ def bootstrap_workspace(root: Path) -> BootstrapResult:
         tree_created, tree_skipped = _copy_missing(source_tree, resolved_root / tree_name, resolved_root)
         created += tree_created
         skipped += tree_skipped
+    for relative_path in RESOURCE_FILES:
+        source = resource_root
+        for part in relative_path.parts:
+            source = source.joinpath(part)
+        if not source.is_file():
+            raise FileNotFoundError(f"AURORA resource file is missing: {relative_path}")
+        target = resolved_root / relative_path
+        _ensure_inside_root(target, resolved_root)
+        if _copy_missing_file(source, target):
+            created += 1
+        else:
+            skipped += 1
     return BootstrapResult(created=created, skipped=skipped)
 
 
@@ -65,14 +81,20 @@ def _copy_missing(source: Any, destination: Path, root: Path) -> tuple[int, int]
             created += child_created
             skipped += child_skipped
         elif entry.is_file():
-            if target.exists():
+            if _copy_missing_file(entry, target):
+                created += 1
+            else:
                 skipped += 1
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with entry.open("rb") as source_file, target.open("xb") as destination_file:
-                destination_file.write(source_file.read())
-            created += 1
     return created, skipped
+
+
+def _copy_missing_file(source: Any, target: Path) -> bool:
+    if target.exists():
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as source_file, target.open("xb") as destination_file:
+        destination_file.write(source_file.read())
+    return True
 
 
 def _ensure_inside_root(path: Path, root: Path) -> None:

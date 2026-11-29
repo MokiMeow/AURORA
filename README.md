@@ -38,10 +38,10 @@ aurora-se init --root /path/to/workspace
 ```
 
 Initialization creates the runtime directories and copies the bundled default
-configurations, policies, prompts, queries, and automation scripts. It copies
-only missing files, so re-running `init` preserves user changes. `pyproject.toml`
-is the supported dependency source until the project adopts a universal lock
-file.
+configurations, policies, prompts, queries, automation scripts, ethics charter,
+and SLO summary. Re-run `init` to add defaults missing from older workspaces.
+Existing workspace files are preserved. `pyproject.toml` is the supported
+dependency source until the project adopts a universal lock file.
 
 Optionally install Git hooks with `pre-commit install` and start local services
 with `docker compose up -d`. See `docs/quickstart.md` for the full local workflow.
