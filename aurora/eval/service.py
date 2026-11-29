@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import logging
 import math
 import sqlite3
@@ -36,6 +37,8 @@ class EvaluationResult:
     compliance_path: Path
     sbom_path: Optional[Path]
     telemetry_path: Optional[Path]
+    governance_bundle_path: Path | None = None
+    governance_bundle_sha256: str | None = None
 
 
 class EvaluationService:
@@ -105,7 +108,9 @@ class EvaluationService:
             },
         )
         self._dataset_manager.record_result(suite, run_id, metrics)
-        self._publish_governance_bundle(suite, compliance_report, issues, sbom_path)
+        governance_path, governance_digest = self._publish_governance_bundle(
+            suite, run_id, compliance_report, issues, sbom_path
+        )
         try:
             export_metrics_csv(self._config.results_dir, self._config.analytics.metrics_csv)
             generate_dashboard(self._config.results_dir, self._config.analytics.dashboard_html)
@@ -120,6 +125,8 @@ class EvaluationService:
             compliance_path=compliance_path,
             sbom_path=sbom_path,
             telemetry_path=telemetry_path,
+            governance_bundle_path=governance_path,
+            governance_bundle_sha256=governance_digest,
         )
 
     @staticmethod
@@ -280,9 +287,21 @@ class EvaluationService:
         return self._compliance_policy.evaluate(report)
 
     def _publish_governance_bundle(
-        self, suite: SuiteConfig, report: dict[str, Any], issues: list[str], sbom_path: Path | None
-    ) -> None:
-        bundle_path = self._config.governance_bundle_dir / f"{suite.name}_latest.json"
+        self,
+        suite: SuiteConfig,
+        run_id: str,
+        report: dict[str, Any],
+        issues: list[str],
+        sbom_path: Path | None,
+    ) -> tuple[Path, str]:
+        bundle_path = suite.artifacts_dir / f"{suite.name}_{run_id}_governance.json"
         assemble_bundle(
             bundle_path, report, overrides=[{"issues": issues}] if issues else None, sbom_path=sbom_path
         )
+        data = bundle_path.read_bytes()
+        latest = self._config.governance_bundle_dir / f"{suite.name}_latest.json"
+        try:
+            write_atomic(latest, data)
+        except OSError:
+            LOGGER.warning("Could not refresh latest governance alias for evaluation %s", run_id)
+        return bundle_path, sha256(data).hexdigest()

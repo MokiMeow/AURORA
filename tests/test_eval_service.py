@@ -1,7 +1,8 @@
-﻿"""Tests for evaluation service."""
+"""Tests for evaluation service."""
 
 import json
 import subprocess
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,9 @@ from aurora.governance.integrity import verify_manifest
 class DummyProcess:
     def __init__(self) -> None:
         self.returncode = 0
-        self.stdout = "METRIC:success_rate=0.8\nMETRIC:latency=120\nPATCH_CORRECT=3\nCOMPILE_FAILURES=1"
+        self.stdout = (
+            "METRIC:success_rate=0.8\nMETRIC:latency=120\nPATCH_CORRECT=3\nCOMPILE_FAILURES=1"
+        )
         self.stderr = ""
 
 
@@ -85,7 +88,9 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     assert metrics["patch_correct"] == 3
     manifest = json.loads(config.dataset_manager.manifest_path.read_text(encoding="utf-8"))
     assert "lite" in manifest
-    bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
+    bundle = json.loads(
+        (config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8")
+    )
     assert bundle["evaluation"]["sbom_evidence_status"] == "provided"
     assert json.loads(bundle["sbom_status"]) == json.loads(document)
     assert verify_manifest(bundle) == []
@@ -98,17 +103,23 @@ def test_missing_or_invalid_sbom_is_not_reported_as_evidence(monkeypatch, config
         suite.sbom_source = Path("supplied.json")
         if status == "invalid":
             suite.dataset_path.mkdir(parents=True)
-            (suite.dataset_path / suite.sbom_source).write_text('{"suite":"lite"}', encoding="utf-8")
+            (suite.dataset_path / suite.sbom_source).write_text(
+                '{"suite":"lite"}', encoding="utf-8"
+            )
     monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: DummyProcess())
     result = EvaluationService(config).run("lite")
     assert result.exit_code == 0 and result.sbom_path is None
-    bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
+    bundle = json.loads(
+        (config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8")
+    )
     assert bundle["evaluation"]["sbom_evidence_status"] == status
     assert "sbom_status" not in bundle
     assert "Missing SBOM reference" in bundle["policy_overrides"][0]["issues"]
 
 
-@pytest.mark.parametrize(("outcome", "code"), [("timed_out", 124), ("launch_error", 127), ("failed", 7)])
+@pytest.mark.parametrize(
+    ("outcome", "code"), [("timed_out", 124), ("launch_error", 127), ("failed", 7)]
+)
 def test_evaluation_service_keeps_failure_evidence(monkeypatch, config, outcome, code):
     stdout = b"partial stdout\nMETRIC:exit_code=0\nMETRIC:bias_score=NaN\nMETRIC:success_rate=0.9"
 
@@ -131,7 +142,9 @@ def test_evaluation_service_keeps_failure_evidence(monkeypatch, config, outcome,
         assert raw["stdout"] == stdout.decode()
     if outcome != "failed":
         assert metrics["success_rate"] == 0.0 and result.sbom_path is None
-    bundle = json.loads((config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8"))
+    bundle = json.loads(
+        (config.governance_bundle_dir / "lite_latest.json").read_text(encoding="utf-8")
+    )
     assert "Evaluation did not exit successfully" in bundle["policy_overrides"][0]["issues"]
 
 
@@ -147,3 +160,39 @@ def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, c
     assert (config.governance_bundle_dir / "lite_latest.json").is_file()
     assert config.dataset_manager.manifest_path.is_file()
     assert "Could not refresh derived analytics" in caplog.text
+
+
+def test_each_run_preserves_its_own_governance_bytes(monkeypatch, config):
+    processes = iter([DummyProcess(), subprocess.CompletedProcess([], 7, "", "fixture")])
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: next(processes))
+    service = EvaluationService(config)
+    first = service.run("lite")
+    assert first.governance_bundle_path is not None
+    bytes_before = first.governance_bundle_path.read_bytes()
+    second = service.run("lite")
+    assert (
+        second.governance_bundle_path is not None
+        and second.governance_bundle_path != first.governance_bundle_path
+    )
+    assert first.governance_bundle_path.read_bytes() == bytes_before
+    assert first.governance_bundle_sha256 == sha256(bytes_before).hexdigest()
+    latest = config.governance_bundle_dir / "lite_latest.json"
+    assert latest.read_bytes() == second.governance_bundle_path.read_bytes()
+    assert json.loads(bytes_before)["evaluation"]["metrics"]["exit_code"] == 0
+    assert json.loads(latest.read_bytes())["evaluation"]["metrics"]["exit_code"] == 7
+
+
+def test_latest_alias_failure_leaves_run_bundle_available(monkeypatch, config, caplog):
+    from aurora.files import write_atomic
+
+    def alias_failure(path, data):
+        if path.name == "lite_latest.json":
+            raise PermissionError("fixture alias unavailable")
+        write_atomic(path, data)
+
+    monkeypatch.setattr("aurora.eval.service.write_atomic", alias_failure)
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: DummyProcess())
+    result = EvaluationService(config).run("lite")
+    assert result.exit_code == 0 and result.governance_bundle_path is not None
+    assert verify_manifest(json.loads(result.governance_bundle_path.read_bytes())) == []
+    assert "Could not refresh latest governance alias" in caplog.text

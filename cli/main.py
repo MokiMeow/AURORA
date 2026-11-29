@@ -1137,7 +1137,11 @@ def eval_run(
     service = EvaluationService(config)
     result = service.run(suite)
     metrics = json.loads(result.metrics_path.read_text(encoding="utf-8"))
-    typer.echo(json.dumps({"exit_code": result.exit_code, "metrics": metrics}, indent=2))
+    output = {"exit_code": result.exit_code, "metrics": metrics}
+    if result.governance_bundle_path is not None:
+        output["governance_bundle"] = str(result.governance_bundle_path)
+        output["governance_bundle_sha256"] = result.governance_bundle_sha256
+    typer.echo(json.dumps(output, indent=2))
     typer.echo(f"Artifacts stored under {result.output_path.parent}")
     if result.exit_code:
         code = 128 - result.exit_code if result.exit_code < 0 else result.exit_code
