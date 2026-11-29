@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from tempfile import NamedTemporaryFile
+from typing import Any
+
+from .integrity import MANIFEST_KEY, build_manifest
 
 
 @dataclass(slots=True)
 class GovernanceArtifacts:
     evaluation: dict[str, Any]
-    policy_overrides: List[dict[str, Any]]
+    policy_overrides: list[dict[str, Any]]
     ethics_charter: str
     slo_summary: str
     alert_rules: str | None
@@ -73,8 +77,8 @@ def assemble_artifacts(
     )
 
 
-def render_bundle_payload(artifacts: GovernanceArtifacts) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
+def render_bundle_payload(artifacts: GovernanceArtifacts) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "evaluation": artifacts.evaluation,
         "policy_overrides": artifacts.policy_overrides,
         "ethics_charter": artifacts.ethics_charter,
@@ -95,6 +99,16 @@ def save_bundle(
     artifacts: GovernanceArtifacts,
 ) -> dict[str, Any]:
     payload = render_bundle_payload(artifacts)
+    payload[MANIFEST_KEY] = build_manifest(payload)
+    encoded = json.dumps(payload, indent=2, allow_nan=False).encode("utf-8")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(dir=output_path.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(encoded)
+        temporary_path.replace(output_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
     return payload

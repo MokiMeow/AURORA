@@ -9,7 +9,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Annotated, Any, Iterable
 
 import typer
 import yaml
@@ -56,6 +56,7 @@ from aurora.api import APIService
 from aurora.governance.bundle import assemble_bundle
 from aurora.governance.compliance import CompliancePolicy
 from aurora.governance.compliance_checklist import checklist_summary, load_checklist
+from aurora.governance.integrity import MANIFEST_KEY, read_bundle, verify_manifest
 from aurora.governance.reports import (
     generate_governance_summary,
     generate_monthly_report,
@@ -743,31 +744,79 @@ def governance_bundle(
 ) -> None:
     """Assemble a governance bundle from the latest evaluation artifacts."""
 
-    evaluation_report = json.loads(evaluation.read_text(encoding="utf-8"))
-    overrides_payload = []
-    if overrides:
-        overrides_payload = json.loads(overrides.read_text(encoding="utf-8"))
-    bundle = assemble_bundle(
-        output,
-        evaluation_report,
-        overrides_payload,
-        sbom_path=sbom,
-        cve_path=cve_report,
-        alert_rules_path=alert_rules,
-    )
+    try:
+        evaluation_report = read_bundle(evaluation)
+        overrides_payload = json.loads(overrides.read_text(encoding="utf-8")) if overrides else None
+        if overrides_payload is None:
+            overrides_payload = []
+        if not isinstance(overrides_payload, list) or any(
+            not isinstance(item, dict) for item in overrides_payload
+        ):
+            raise TypeError("Policy overrides must be a JSON array of objects")
+        bundle = assemble_bundle(
+            output,
+            evaluation_report,
+            overrides_payload,
+            sbom_path=sbom,
+            cve_path=cve_report,
+            alert_rules_path=alert_rules,
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        typer.echo(f"Could not assemble governance bundle: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     typer.echo(f"Governance bundle written to {bundle.output_path}")
+
+
+def _load_governance_payload(
+    path: Path, expected_sha256: str | None, require_integrity: bool
+) -> dict[str, Any]:
+    try:
+        payload = read_bundle(path, expected_sha256)
+        issues = (
+            verify_manifest(payload)
+            if require_integrity or expected_sha256 is not None or MANIFEST_KEY in payload
+            else []
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        issues = [str(exc)]
+    if issues:
+        typer.echo("Governance bundle verification failed", err=True)
+        for issue in issues:
+            typer.echo(f"- {issue}", err=True)
+        raise typer.Exit(code=1)
+    return payload
+
+
+@governance_app.command("verify")
+def governance_verify(
+    bundle: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="Governance bundle JSON.")],
+    expected_sha256: Annotated[
+        str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
+    ] = None,
+) -> None:
+    """Verify the integrity manifest and optionally compare a trusted file digest."""
+    _load_governance_payload(bundle, expected_sha256, require_integrity=True)
+    typer.echo("Governance bundle section checksums match.")
+    if expected_sha256 is not None:
+        typer.echo("Bundle matches the expected file SHA-256.")
 
 
 @governance_app.command("policy")
 def governance_policy(
-    report: Path = typer.Argument(..., exists=True, help="Evaluation report JSON to validate."),
+    report: Path = typer.Argument(..., exists=True, dir_okay=False, help="Governance bundle or evaluation JSON."),
     max_bias: float = typer.Option(0.05, "--max-bias"),
     require_sbom: bool = typer.Option(True, "--require-sbom/--no-require-sbom"),
+    require_integrity: Annotated[
+        bool, typer.Option("--require-integrity", help="Require a valid bundle integrity manifest.")
+    ] = False,
+    expected_sha256: Annotated[
+        str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
+    ] = None,
 ) -> None:
     """Evaluate governance report against compliance policy."""
 
     policy = CompliancePolicy(max_bias_score=max_bias, require_sbom=require_sbom)
-    payload = json.loads(report.read_text(encoding="utf-8"))
+    payload = _load_governance_payload(report, expected_sha256, require_integrity)
     evaluation = payload.get("evaluation", payload)
     if isinstance(evaluation, dict) and "sbom" not in evaluation and "evaluation" in evaluation:
         evaluation = evaluation.get("evaluation", evaluation)
