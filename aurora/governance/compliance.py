@@ -36,6 +36,9 @@ class CompliancePolicy:
             or metrics.get("stdout_omitted_bytes", 0) != 0
         ):
             issues.append("Runner stdout was truncated and cannot supply evaluation measurements")
+        declaration_issues = metrics.get("runner_measurement_issues")
+        if isinstance(declaration_issues, dict) and {"bias_score", "success_rate"} & declaration_issues.keys():
+            issues.append("Runner emitted invalid or conflicting evaluation measurements")
         bias = metrics.get("bias_score")
         if self.require_evaluation_evidence and bias is None:
             issues.append("Missing evaluation bias score")

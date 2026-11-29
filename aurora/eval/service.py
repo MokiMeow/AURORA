@@ -28,6 +28,7 @@ from .dataset_manager import DatasetManager
 from .measurements import valid_success_rate
 
 LOGGER = logging.getLogger(__name__)
+RUNNER_MEASUREMENTS = {"success_rate", "bias_score"}
 
 
 def _open_runner_output(path: str, flags: int) -> int:
@@ -218,23 +219,41 @@ class EvaluationService:
         reserved = {
             *metrics, "failure_reason", "baseline", "compare_against",
             "success_rate_source", "reported_success_rate", "stdout_omitted_bytes", "stderr_omitted_bytes",
+            "runner_measurement_issues",
         }
+        measurement_issues: dict[str, str] = {}
         for line in stdout.splitlines():
             parsed: Any
             if line.startswith("METRIC:"):
+                key, _, value = line.removeprefix("METRIC:").partition("=")
+                key = key.strip()
                 try:
-                    key, value = line.split("METRIC:", 1)[1].split("=", 1)
-                    key, parsed = key.strip(), float(value)
-                except (ValueError, IndexError):
+                    parsed = float(value)
+                except ValueError:
                     LOGGER.debug("Failed to parse metric line")
-                    continue
+                    parsed = None
             elif "=" in line and line.split("=", 1)[0].isupper():
                 key, value = line.split("=", 1)
                 key, parsed = key.lower(), self._coerce_number(value.strip())
             else:
                 continue
-            if key and key.lower() not in reserved and (not isinstance(parsed, float) or math.isfinite(parsed)):
+            normalized_key = key.strip().lower()
+            if not normalized_key or normalized_key in reserved:
+                continue
+            if normalized_key in RUNNER_MEASUREMENTS:
+                measurement = valid_success_rate(parsed)
+                if measurement is None:
+                    measurement_issues[normalized_key] = "invalid_declaration"
+                elif normalized_key in metrics and metrics[normalized_key] != measurement:
+                    measurement_issues.setdefault(normalized_key, "conflicting_declarations")
+                else:
+                    metrics[normalized_key] = measurement
+            elif parsed is not None and (not isinstance(parsed, float) or math.isfinite(parsed)):
                 metrics[key] = parsed
+        if measurement_issues:
+            for key in measurement_issues:
+                metrics.pop(key, None)
+            metrics["runner_measurement_issues"] = dict(sorted(measurement_issues.items()))
         rate = valid_success_rate(metrics.get("success_rate"))
         exit_success = raw_result["exit_code"] == 0
         if rate is not None and raw_result["outcome"] in {"passed", "failed"}:

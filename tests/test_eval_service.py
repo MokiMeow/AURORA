@@ -4,10 +4,12 @@ import json
 import subprocess
 import sys
 import time
+from csv import DictReader
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from aurora.eval.config import (
     AnalyticsConfig,
@@ -17,6 +19,7 @@ from aurora.eval.config import (
 )
 from aurora.eval.service import EvaluationService
 from aurora.governance.integrity import verify_manifest
+from cli.main import app
 
 
 class DummyProcess:
@@ -212,6 +215,75 @@ def test_runner_output_limit_preserves_exit_and_suppresses_incomplete_measuremen
     else:
         assert metrics["success_rate_source"] == "reported"
         assert metrics["success_rate"] == 0.6 and metrics["bias_score"] == 0.05
+
+
+@pytest.mark.parametrize(
+    ("prefix", "suffix", "expected"),
+    [
+        (
+            ["METRIC:success_rate=0.2", "METRIC:bias_score=0.8"],
+            ["SUCCESS_RATE=0.75", "BIAS_SCORE=0.01"],
+            {"bias_score": "conflicting_declarations", "success_rate": "conflicting_declarations"},
+        ),
+        (
+            ["SUCCESS_RATE=0.75", "BIAS_SCORE=0.01"],
+            ["METRIC:success_rate=0.2", "METRIC:bias_score=0.8"],
+            {"bias_score": "conflicting_declarations", "success_rate": "conflicting_declarations"},
+        ),
+        (
+            ["METRIC:success_rate=missing", "METRIC:bias_score=NaN"],
+            ["SUCCESS_RATE=0.75", "BIAS_SCORE=0.01"],
+            {"bias_score": "invalid_declaration", "success_rate": "invalid_declaration"},
+        ),
+        (
+            ["METRIC:SUCCESS_RATE=.75", "METRIC:bias_score=.01"],
+            ["SUCCESS_RATE=0.750", "BIAS_SCORE=0.010"],
+            {},
+        ),
+        (
+            ["METRIC:success_rate=0.2"],
+            ["SUCCESS_RATE=0.75", "BIAS_SCORE=0.01"],
+            {"success_rate": "conflicting_declarations"},
+        ),
+        (
+            ["METRIC:bias_score=0.8"],
+            ["SUCCESS_RATE=0.75", "BIAS_SCORE=0.01"],
+            {"bias_score": "conflicting_declarations"},
+        ),
+    ],
+)
+def test_runner_declarations_reach_analytics_and_strict_policy(config, prefix, suffix, expected):
+    suite = config.suites["lite"]
+    suite.sbom_source = Path("fixture-inventory.json")
+    suite.dataset_path.mkdir(parents=True)
+    (suite.dataset_path / suite.sbom_source).write_text(
+        json.dumps({
+            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "components": [{"name": "synthetic fixture", "type": "library"}],
+        }), encoding="utf-8", newline="",
+    )
+    declared = "\n".join([*prefix, *suffix])
+    suite.command = [sys.executable, "-c", f"print({declared!r})"]
+    result = EvaluationService(config).run(suite.name)
+    assert result.exit_code == 0
+    metrics = json.loads(result.metrics_path.read_bytes())
+    assert metrics.get("runner_measurement_issues", {}) == expected
+    with config.analytics.metrics_csv.open(encoding="utf-8", newline="") as stream:
+        row, = DictReader(stream)
+    assert row["reported_success_rate"] == ("" if "success_rate" in expected else "0.75")
+    assert metrics.get("bias_score") == (None if "bias_score" in expected else 0.01)
+    assert result.governance_bundle_path is not None
+    bundle = json.loads(result.governance_bundle_path.read_bytes())
+    assert bundle["evaluation"]["metrics"] == metrics
+    assert verify_manifest(bundle) == []
+    policy = CliRunner().invoke(app, [
+        "governance", "policy", str(result.governance_bundle_path),
+        "--expected-sha256", result.governance_bundle_sha256, "--require-integrity",
+        "--require-sbom-evidence", "--require-evaluation-evidence",
+    ])
+    assert policy.exit_code == int(bool(expected)), policy.output
+    if expected:
+        assert "Runner emitted invalid or conflicting evaluation measurements" in policy.stdout
 
 
 def test_analytics_error_does_not_hide_runner_outcome_or_evidence(monkeypatch, config, caplog):
