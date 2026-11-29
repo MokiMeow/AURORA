@@ -22,6 +22,7 @@ from .dataset_manager import DatasetManager
 from .analytics import diff_sbom
 from ..governance.bundle import assemble_bundle
 from ..governance.compliance import CompliancePolicy
+from ..governance.sbom import is_cyclonedx
 
 LOGGER = logging.getLogger(__name__)
 
@@ -223,37 +224,13 @@ class EvaluationService:
             return None, "missing"
         except OSError:
             return None, "unreadable"
-        if not self._is_cyclonedx(data):
+        if not is_cyclonedx(data):
             return None, "invalid"
         sbom_dir = suite.artifacts_dir / "sbom"
         sbom_dir.mkdir(parents=True, exist_ok=True)
         sbom_path = sbom_dir / f"{suite.name}_{run_id}.json"
         write_atomic(sbom_path, data)
         return sbom_path, "provided"
-
-    @staticmethod
-    def _is_cyclonedx(data: bytes) -> bool:
-        try:
-            document = json.loads(data.decode("utf-8"))
-        except (ValueError, RecursionError):
-            return False
-        return (
-            isinstance(document, dict)
-            and document.get("bomFormat") == "CycloneDX"
-            and isinstance(document.get("specVersion"), str)
-            and bool(document["specVersion"].strip())
-            and type(document.get("version")) is int
-            and document["version"] > 0
-            and isinstance(document.get("components"), list)
-            and all(
-                isinstance(component, dict)
-                and isinstance(component.get("name"), str)
-                and bool(component["name"].strip())
-                and isinstance(component.get("type"), str)
-                and bool(component["type"].strip())
-                for component in document["components"]
-            )
-        )
 
     def _write_telemetry_snapshot(self, suite: SuiteConfig, raw_result: dict[str, Any], metrics: dict[str, Any]) -> Optional[Path]:
         telemetry_dir = suite.artifacts_dir / "telemetry"
@@ -274,7 +251,7 @@ class EvaluationService:
         prev = None
         for path in previous_files:
             try:
-                if self._is_cyclonedx(path.read_bytes()):
+                if is_cyclonedx(path.read_bytes()):
                     prev = path
                     break
             except OSError:

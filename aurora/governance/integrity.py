@@ -81,9 +81,11 @@ def read_bundle(path: Path, expected_sha256: str | None = None) -> dict[str, Any
             raise ValueError("Expected SHA-256 must contain 64 hexadecimal characters")
         if hashlib.sha256(data).hexdigest() != expected_sha256.lower():
             raise ValueError("Bundle SHA-256 does not match the expected digest")
-    payload = json.loads(
-        data.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_reject_constant
-    )
+    return parse_json_object(data.decode("utf-8"))
+
+
+def parse_json_object(text: str) -> dict[str, Any]:
+    payload = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
     if not isinstance(payload, dict):
         raise TypeError("Bundle JSON must be an object")
     return payload

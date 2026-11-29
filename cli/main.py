@@ -813,15 +813,23 @@ def governance_policy(
     expected_sha256: Annotated[
         str | None, typer.Option("--expected-sha256", help="Trusted SHA-256 digest of the exact bundle file.")
     ] = None,
+    require_sbom_evidence: Annotated[
+        bool, typer.Option("--require-sbom-evidence", help="Require an embedded CycloneDX inventory.")
+    ] = False,
 ) -> None:
     """Evaluate governance report against compliance policy."""
 
-    policy = CompliancePolicy(max_bias_score=max_bias, require_sbom=require_sbom)
+    if not 0 <= max_bias <= 1:
+        raise typer.BadParameter("Must be between 0 and 1", param_hint="--max-bias")
+    policy = CompliancePolicy(
+        max_bias_score=max_bias, require_sbom=require_sbom,
+        require_sbom_evidence=require_sbom_evidence,
+    )
     payload = _load_governance_payload(report, expected_sha256, require_integrity)
     evaluation = payload.get("evaluation", payload)
     if isinstance(evaluation, dict) and "sbom" not in evaluation and "evaluation" in evaluation:
         evaluation = evaluation.get("evaluation", evaluation)
-    issues = policy.evaluate(evaluation)
+    issues = policy.evaluate(evaluation, embedded_sbom=payload.get("sbom_status"))
     if issues:
         typer.echo("Policy issues detected:")
         for issue in issues:

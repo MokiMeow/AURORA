@@ -17,6 +17,8 @@
 
 Use these commands in conjunction with telemetry exports and incident runbooks to maintain compliance readiness.
 
+For a release check, use `governance policy bundle.json --require-integrity --require-sbom-evidence`. The evidence flag requires a CycloneDX component inventory embedded in the bundle. An SBOM path by itself still works with the legacy policy. The check covers the document's basic structure and the bundle's section checksums. The producer remains responsible for full schema validation and inventory accuracy. [CycloneDX JSON reference](https://cyclonedx.org/docs/1.7/json/)
+
 ## Verify a release bundle
 
 ```powershell

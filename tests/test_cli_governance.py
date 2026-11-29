@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from aurora.governance.integrity import build_manifest
@@ -17,7 +18,11 @@ def test_governance_bundle_and_policy(tmp_path: Path) -> None:
     evaluation.write_text(
         json.dumps(
             {
-                "evaluation": {"suite": "lite", "metrics": {"bias_score": 0.01}, "sbom": "sbom.json"},
+                "evaluation": {
+                    "suite": "lite",
+                    "metrics": {"bias_score": 0.01},
+                    "sbom": "sbom.json",
+                },
                 "policy_overrides": [],
             }
         ),
@@ -89,3 +94,45 @@ def test_governance_compliance() -> None:
     data = json.loads(result.stdout)
     assert data["framework"].startswith("SOC2")
     assert "summary" in data
+
+
+def test_strict_policy_requires_cyclonedx_document_inside_integrity_bundle(tmp_path: Path) -> None:
+    source = tmp_path / "evaluation.json"
+    source.write_text('{"sbom":"inventory.json","metrics":{"exit_code":0}}', encoding="utf-8")
+    output = tmp_path / "bundle.json"
+    assemble = ["governance", "bundle", "--evaluation", str(source), "--output", str(output)]
+    check = ["governance", "policy", str(output), "--require-integrity"]
+    assert runner.invoke(app, assemble).exit_code == 0
+    assert runner.invoke(app, check).exit_code == 0
+    strict = [*check, "--require-sbom-evidence"]
+    assert runner.invoke(app, strict).exit_code == 1
+
+    inventory = tmp_path / "inventory.json"
+    command = [*assemble, "--sbom", str(inventory)]
+    inventory.write_text('{"suite":"fixture"}', encoding="utf-8")
+    assert runner.invoke(app, command).exit_code == 0
+    assert runner.invoke(app, strict).exit_code == 1
+
+    inventory.write_text(
+        '{"bomFormat":"CycloneDX","specVersion":"1.7","components":[]}', encoding="utf-8"
+    )
+    assert runner.invoke(app, command).exit_code == 0
+    assert runner.invoke(app, strict).exit_code == 0
+
+    inventory.write_text(
+        '{"bomFormat":"CycloneDX","specVersion":"1.7","components":[],"components":[]}',
+        encoding="utf-8",
+    )
+    assert runner.invoke(app, command).exit_code == 0
+    assert runner.invoke(app, strict).exit_code == 1
+
+
+@pytest.mark.parametrize("bias", [False, "0.01", -0.1])
+def test_invalid_bias_fails_policy_cleanly(tmp_path: Path, bias: object) -> None:
+    report = tmp_path / "report.json"
+    report.write_text(
+        json.dumps({"sbom": "fixture.json", "metrics": {"bias_score": bias}}), encoding="utf-8"
+    )
+    result = runner.invoke(app, ["governance", "policy", str(report)])
+    assert result.exit_code == 1
+    assert "Bias score must be a number between 0 and 1" in result.output
