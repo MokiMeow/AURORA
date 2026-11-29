@@ -136,3 +136,51 @@ def test_invalid_bias_fails_policy_cleanly(tmp_path: Path, bias: object) -> None
     result = runner.invoke(app, ["governance", "policy", str(report)])
     assert result.exit_code == 1
     assert "Bias score must be a number between 0 and 1" in result.output
+
+
+@pytest.mark.parametrize(
+    ("metrics", "expected"),
+    [
+        ({}, ["Missing evaluation exit code", "Missing evaluation bias score"]),
+        ({"metrics": {"bias_score": 0.01}}, ["Missing evaluation exit code"]),
+        ({"metrics": {"exit_code": 0}}, ["Missing evaluation bias score"]),
+        ({"metrics": {"exit_code": 0, "bias_score": 0.01}}, []),
+    ],
+)
+def test_strict_release_requires_recorded_runner_and_bias_evidence(
+    tmp_path: Path, metrics, expected
+):
+    evaluation, sbom, bundle = [
+        tmp_path / name for name in ("evaluation.json", "sbom.json", "bundle.json")
+    ]
+    evaluation.write_text(json.dumps({"sbom": "sbom.json"} | metrics), encoding="utf-8")
+    sbom.write_text(
+        json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "version": 1,
+                "components": [{"name": "fixture", "type": "library"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assembled = runner.invoke(
+        app,
+        [
+            "governance",
+            "bundle",
+            "--evaluation",
+            str(evaluation),
+            "--sbom",
+            str(sbom),
+            "--output",
+            str(bundle),
+        ],
+    )
+    assert assembled.exit_code == 0
+    args = ["governance", "policy", str(bundle), "--require-integrity", "--require-sbom-evidence"]
+    assert runner.invoke(app, args).exit_code == 0
+    strict = runner.invoke(app, [*args, "--require-evaluation-evidence"])
+    assert strict.exit_code == (1 if expected else 0)
+    assert all(issue in strict.output for issue in expected)

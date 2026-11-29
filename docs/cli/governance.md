@@ -17,7 +17,7 @@
 
 Use these commands in conjunction with telemetry exports and incident runbooks to maintain compliance readiness.
 
-For a release check, use `governance policy bundle.json --require-integrity --require-sbom-evidence`. The evidence flag requires a CycloneDX component inventory embedded in the bundle. An SBOM path by itself still works with the legacy policy. The check covers the document's basic structure and the bundle's section checksums. The producer remains responsible for full schema validation and inventory accuracy. [CycloneDX JSON reference](https://cyclonedx.org/docs/1.7/json/)
+For a release check, use `governance policy bundle.json --require-integrity --require-sbom-evidence --require-evaluation-evidence`. The SBOM flag requires a CycloneDX component inventory embedded in the bundle. The evaluation flag requires the runner to record exit code `0` and a bias score between 0 and 1 that meets the configured threshold. An evaluation that did not measure bias, such as the local smoke suite, cannot meet that release policy. Legacy policy remains available for reviewing older evidence. The producer remains responsible for full schema validation, inventory accuracy, and measuring bias using methods appropriate for the evaluation. [CycloneDX JSON reference](https://cyclonedx.org/docs/1.7/json/), [NIST AI RMF Measure playbook](https://airc.nist.gov/airmf-resources/playbook/measure/)
 
 ## Verify a release bundle
 

@@ -816,6 +816,9 @@ def governance_policy(
     require_sbom_evidence: Annotated[
         bool, typer.Option("--require-sbom-evidence", help="Require an embedded CycloneDX inventory.")
     ] = False,
+    require_evaluation_evidence: Annotated[
+        bool, typer.Option("--require-evaluation-evidence", help="Require a recorded successful exit and bias score.")
+    ] = False,
 ) -> None:
     """Evaluate governance report against compliance policy."""
 
@@ -824,6 +827,7 @@ def governance_policy(
     policy = CompliancePolicy(
         max_bias_score=max_bias, require_sbom=require_sbom,
         require_sbom_evidence=require_sbom_evidence,
+        require_evaluation_evidence=require_evaluation_evidence,
     )
     payload = _load_governance_payload(report, expected_sha256, require_integrity)
     evaluation = payload.get("evaluation", payload)
