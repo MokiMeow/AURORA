@@ -6,6 +6,8 @@ import re
 from math import log10
 from pathlib import Path
 
+from aurora.files import file_sha256
+
 PIN_DIGEST_FIELDS = {"report_sha256", "dataset_sha256", "grader_sha256"}
 
 
@@ -16,6 +18,35 @@ def _distinct_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError(f"Duplicate report field {key!a}")
         fields[key] = value
     return fields
+
+
+def _instance_ids(values: object, name: str) -> set[str]:
+    if not isinstance(values, list) or any(
+        not isinstance(value, str) or not value.strip() for value in values
+    ):
+        raise ValueError(f"Expected {name} to be a list of nonempty instance IDs")
+    ids = set(values)
+    if len(ids) != len(values):
+        raise ValueError(f"Duplicate instance IDs in {name}")
+    return ids
+
+
+def _check_report_coverage(report: dict, graded: set[str]) -> None:
+    for outcome in ("completed", "submitted"):
+        ids_name, count_name = f"{outcome}_ids", f"{outcome}_instances"
+        ids = _instance_ids(report[ids_name], ids_name) if ids_name in report else None
+        if ids is not None and not graded <= ids:
+            raise ValueError(f"{ids_name} does not cover the graded instances")
+        if ids is not None and outcome == "completed" and ids != graded:
+            raise ValueError("completed_ids contains instances outside the graded dataset")
+        if count_name in report:
+            count = report[count_name]
+            if type(count) is not int or count < len(graded):
+                raise ValueError(f"{count_name} does not cover the graded instances")
+            if outcome == "completed" and count != len(graded):
+                raise ValueError("completed_instances does not match the graded dataset")
+            if ids is not None and count != len(ids):
+                raise ValueError(f"Declared count {count_name} does not match {ids_name}")
 
 
 def _graded_cases(data: bytes) -> tuple[set[str], set[str]]:
@@ -35,17 +66,11 @@ def _graded_cases(data: bytes) -> tuple[set[str], set[str]]:
         values = (
             report.get(name) if name in {"resolved_ids", "unresolved_ids"} else report.get(name, [])
         )
-        if not isinstance(values, list) or any(
-            not isinstance(value, str) or not value.strip() for value in values
-        ):
-            raise ValueError(f"Expected {name} to be a list of nonempty instance IDs")
-        groups[name] = set(values)
-        if len(groups[name]) != len(values):
-            raise ValueError(f"Duplicate instance IDs in {name}")
+        groups[name] = _instance_ids(values, name)
         count_name = name.removesuffix("_ids") + "_instances"
         if count_name in report:
             count = report[count_name]
-            if type(count) is not int or count != len(values):
+            if type(count) is not int or count != len(groups[name]):
                 raise ValueError(f"Declared count {count_name} does not match {name}")
     resolved, unresolved = groups["resolved_ids"], groups["unresolved_ids"]
     if resolved & unresolved:
@@ -56,9 +81,16 @@ def _graded_cases(data: bytes) -> tuple[set[str], set[str]]:
     uncertain = groups["infra_failure_ids"] | groups["ambiguous_failure_ids"]
     if uncertain:
         raise ValueError(f"Report contains {len(uncertain)} infrastructure or ambiguous failures")
+    reasons = report.get("failure_reasons", {})
+    if not isinstance(reasons, dict):
+        raise TypeError("Expected failure_reasons to be an object")
+    if reasons:
+        raise ValueError("Report contains infrastructure or ambiguous failure reasons")
+    graded = resolved | unresolved
     total = report.get("total_instances")
-    if type(total) is not int or total <= 0 or len(resolved | unresolved) != total:
+    if type(total) is not int or total <= 0 or len(graded) != total:
         raise ValueError("Graded instances must cover the nonempty declared dataset")
+    _check_report_coverage(report, graded)
     return resolved, unresolved
 
 
@@ -77,21 +109,13 @@ def _exact_p_value(improvements: int, regressions: int) -> tuple[float, float]:
     return probability, log_probability
 
 
-def _file_sha256(path: Path) -> str:
-    checksum = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            checksum.update(chunk)
-    return checksum.hexdigest()
-
-
 def build_evaluation_pin(report: Path, dataset: Path, grader: Path) -> dict:
     """Bind a run summary to operator-selected immutable benchmark inputs."""
     return {
         "version": 1,
-        "report_sha256": _file_sha256(report),
-        "dataset_sha256": _file_sha256(dataset),
-        "grader_sha256": _file_sha256(grader),
+        "report_sha256": file_sha256(report),
+        "dataset_sha256": file_sha256(dataset),
+        "grader_sha256": file_sha256(grader),
     }
 
 

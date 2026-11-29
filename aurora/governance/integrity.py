@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from aurora.files import file_sha256
+
 MANIFEST_KEY = "integrity"
 MANIFEST_VERSION = 1
 EVALUATION_ARTIFACTS_KEY = "evaluation_artifacts"
@@ -62,14 +64,6 @@ def verify_manifest(payload: dict[str, Any]) -> list[str]:
         elif digests[name] != _section_digest(value):
             issues.append(f"SHA-256 mismatch for section {name!a}")
     return issues
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def verify_evaluation_artifacts(payload: dict[str, Any], paths: dict[str, Path]) -> list[str]:

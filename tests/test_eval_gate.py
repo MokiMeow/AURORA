@@ -98,6 +98,12 @@ def test_gate_preserves_log_probability_below_float_precision(tmp_path: Path) ->
         (["case"], [], {"error_ids": ["case"]}, "ungraded instances"),
         (["case"], [], {"error_instances": 1}, "Declared count error_instances"),
         ([], ["case"], {"infra_failure_ids": ["case"]}, "infrastructure or ambiguous failures"),
+        ([], ["case"], {"failure_reasons": {"case": "report unavailable"}}, "failure reasons"),
+        (["case"], [], {"completed_ids": [], "completed_instances": 0}, "completed_ids"),
+        (["case"], [], {"completed_ids": ["case", "other"]}, "completed_ids"),
+        (["case"], [], {"completed_instances": 0}, "completed_instances"),
+        (["case"], [], {"submitted_ids": ["other"]}, "submitted_ids"),
+        (["case"], [], {"submitted_ids": ["case"], "submitted_instances": 2}, "submitted_instances"),
         (["case", "case"], [], {}, "Duplicate instance IDs"),
         (["case"], ["case"], {}, "both resolved and unresolved"),
     ],
@@ -115,6 +121,25 @@ def test_invalid_pairs(tmp_path: Path, resolved, unresolved, extra, reason) -> N
     if reason == "cohorts differ":
         assert output["baseline_only_ids"] == ["case"]
         assert output["candidate_only_ids"] == ["different"]
+
+
+def test_accepts_current_harness_coverage_and_extra_submissions(tmp_path: Path) -> None:
+    baseline, candidate = tmp_path / "base.json", tmp_path / "candidate.json"
+    result_fields = {
+        "schema_version": 2,
+        "completed_ids": ["case"],
+        "completed_instances": 1,
+        "submitted_ids": ["case", "outside-dataset"],
+        "submitted_instances": 2,
+        "failure_reasons": {},
+    }
+    report(baseline, [], ["case"], **result_fields)
+    report(candidate, ["case"], [], **result_fields)
+    result = runner.invoke(app, ["eval", "gate", str(baseline), str(candidate)])
+    assert result.exit_code == 0
+    summary = json.loads(result.stdout)
+    assert summary["case_count"] == 1
+    assert summary["improved_ids"] == ["case"]
 
 
 def _pin(summary: Path, dataset: Path, grader: Path, output: Path) -> dict:

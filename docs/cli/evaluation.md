@@ -26,6 +26,8 @@ aurora-se eval gate logs/evaluation/baseline/results.json logs/evaluation/candid
 
 The gate reads the two SWE-bench run summaries offline. Both reports must grade every declared instance and contain identical instance IDs. Missing predictions, empty patches, errors, duplicate IDs, and flagged infrastructure or ambiguous failures invalidate the comparison. If the cohorts differ, the JSON lists the IDs unique to each cohort. A valid comparison with neither pin reports `comparability.mode: legacy_unpinned`. [SWE-bench result fields](https://www.swebench.com/SWE-bench/guides/evaluation/#understanding-evaluation-results)
 
+When present, completion fields must match the graded instances and submission fields must cover them. Predictions for instances outside the evaluated dataset may appear in the submission fields and are excluded from the comparison. The gate also rejects a nonempty `failure_reasons` map. Older reports may omit these additional fields. [SWE-bench report producer](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/reporting.py)
+
 The JSON output lists which instances improved or regressed, counts stable outcomes, and reports an exact two-sided McNemar p-value for the discordant pairs. The p-value describes statistical evidence under the independent-pairs assumption. The release verdict uses the explicit case budget, which defaults to zero regressions. Set `--max-regressions N` if your release policy permits a larger budget. Improvements never cancel a regression. [NIST McNemar test](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/mcnemar.htm)
 
 `mcnemar_log10_p_value` preserves the probability's base-10 logarithm when a very small p-value rounds to zero in `mcnemar_exact_p_value`.

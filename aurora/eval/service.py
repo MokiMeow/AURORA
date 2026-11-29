@@ -16,11 +16,10 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Optional
 from uuid import uuid4
 
-from aurora.files import write_atomic
+from aurora.files import file_sha256, write_atomic
 
 from ..governance.bundle import assemble_bundle
 from ..governance.compliance import CompliancePolicy
-from ..governance.integrity import file_sha256
 from ..governance.sbom import is_cyclonedx
 from ..planner.pdca import PDCAEntry
 from .analytics import diff_sbom, export_metrics_csv, generate_dashboard
