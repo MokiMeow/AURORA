@@ -2,11 +2,29 @@
 
 import os
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO
+
+_WINDOWS_REPLACE_RETRY_SECONDS = (0.004, 0.008, 0.016, 0.032)
+
+
+def _replace(source: Path, destination: Path) -> None:
+    for delay in (*_WINDOWS_REPLACE_RETRY_SECONDS, None):
+        try:
+            source.replace(destination)
+            return
+        except PermissionError as exc:
+            if (
+                os.name != "nt"
+                or getattr(exc, "winerror", None) not in {5, 32, 33}
+                or delay is None
+            ):
+                raise
+        time.sleep(delay)
 
 
 @contextmanager
@@ -32,7 +50,7 @@ def atomic_output(path: Path) -> Iterator[BinaryIO]:
             yield temporary
             temporary.flush()
             os.fsync(temporary.fileno())
-        temporary_path.replace(path)
+        _replace(temporary_path, path)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
