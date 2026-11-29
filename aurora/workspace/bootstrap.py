@@ -41,13 +41,13 @@ def bootstrap_workspace(root: Path) -> BootstrapResult:
         tree_created, tree_skipped = _copy_missing(source_tree, resolved_root / tree_name, resolved_root)
         created += tree_created
         skipped += tree_skipped
-    for relative_path in RESOURCE_FILES:
+    for resource_path in RESOURCE_FILES:
         source = resource_root
-        for part in relative_path.parts:
+        for part in resource_path.parts:
             source = source.joinpath(part)
         if not source.is_file():
-            raise FileNotFoundError(f"AURORA resource file is missing: {relative_path}")
-        target = resolved_root / relative_path
+            raise FileNotFoundError(f"AURORA resource file is missing: {resource_path}")
+        target = resolved_root / resource_path
         _ensure_inside_root(target, resolved_root)
         if _copy_missing_file(source, target):
             created += 1

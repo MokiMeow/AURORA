@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import BinaryIO
+from typing import IO
 
 _WINDOWS_REPLACE_RETRY_SECONDS = (0.004, 0.008, 0.016, 0.032)
 
@@ -41,14 +41,14 @@ def artifact_lock(path: Path) -> Iterator[Path]:
 
 
 @contextmanager
-def atomic_output(path: Path) -> Iterator[BinaryIO]:
+def atomic_output(path: Path) -> Iterator[IO[bytes]]:
     """Publish a complete file with a same-directory replacement."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
     try:
         with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
             temporary_path = Path(temporary.name)
-            yield temporary
+            yield temporary.file
             temporary.flush()
             os.fsync(temporary.fileno())
         _replace(temporary_path, path)
