@@ -14,6 +14,14 @@ from cli.main import app
 runner = CliRunner()
 
 
+@pytest.fixture
+def configured_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = runner.invoke(app, ["init", "--root", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.mark.usefixtures("configured_workspace")
 def test_governance_bundle_and_policy(tmp_path: Path) -> None:
     evaluation = tmp_path / "evaluation.json"
     evaluation.write_text(
@@ -145,6 +153,7 @@ def test_governance_verify_rejects_swapped_run_artifact(tmp_path: Path, monkeypa
     assert "Missing file for evaluation artifact 'sbom'" in missing.output
 
 
+@pytest.mark.usefixtures("configured_workspace")
 def test_governance_compliance() -> None:
     result = runner.invoke(app, ["governance", "compliance"])
     assert result.exit_code == 0
@@ -153,6 +162,7 @@ def test_governance_compliance() -> None:
     assert "summary" in data
 
 
+@pytest.mark.usefixtures("configured_workspace")
 def test_strict_policy_requires_cyclonedx_document_inside_integrity_bundle(tmp_path: Path) -> None:
     source = tmp_path / "evaluation.json"
     source.write_text('{"sbom":"inventory.json","metrics":{"exit_code":0}}', encoding="utf-8")
@@ -195,6 +205,7 @@ def test_invalid_bias_fails_policy_cleanly(tmp_path: Path, bias: object) -> None
     assert "Bias score must be a number between 0 and 1" in result.output
 
 
+@pytest.mark.usefixtures("configured_workspace")
 @pytest.mark.parametrize(
     ("metrics", "expected"),
     [

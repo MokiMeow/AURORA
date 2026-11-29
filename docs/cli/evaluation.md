@@ -2,6 +2,8 @@
 
 `aurora-se eval run SUITE` runs the configured suite. `aurora-se eval compare RUN_A RUN_B` compares aggregate AURORA metric files. `aurora-se eval report` lists saved runs.
 
+The CPython 3.12 CI wheel smoke installs the built wheel and its base dependencies in a fresh virtual environment. It checks the packaged workspace defaults and runs the synthetic evaluation fixture through the installed command. The output directory contains `installed-dependencies.json` with the wheel SHA-256 and exact Python package versions. Lint, pytest and the dependency audit run in the development environment.
+
 `eval run` publishes raw output and metrics for runner failures, timeouts, and launch errors. It exits nonzero after writing the artifacts, preserving normal runner exit codes and using `124` for a timeout or `127` when the command could not start. The output records the outcome even if the runner wrote partial metrics. The governance policy rejects reports that record an unsuccessful evaluation. [Python subprocess timeouts](https://docs.python.org/3/library/subprocess.html#subprocess.TimeoutExpired)
 
 The timeout applies to the configured runner process. AURORA collects the stdout and stderr already written when the runner exits or times out. Helpers can retain output handles after a runner exits. Configure the runner to wait for or clean up its own helpers as needed. [CPython inherited output handles](https://bugs.python.org/issue37424)
