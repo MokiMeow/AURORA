@@ -1,11 +1,13 @@
 """SWE-bench regression gate acceptance tests."""
 
 import json
+from math import comb, log10
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from aurora.eval.gate import _exact_p_value
 from cli.main import app
 
 runner = CliRunner()
@@ -38,6 +40,7 @@ def test_regression_blocks_a_candidate_that_resolves_more(tmp_path: Path) -> Non
         "regressed_ids": ["lost"],
         "max_regressions": 0,
         "mcnemar_exact_p_value": 1.0,
+        "mcnemar_log10_p_value": 0.0,
         "comparability": {"mode": "legacy_unpinned"},
     }
     allowed = runner.invoke(app, [*args, "--max-regressions", "1"])
@@ -61,6 +64,30 @@ def test_exact_probability(
     )
     assert result.exit_code == 0
     assert json.loads(result.stdout)["mcnemar_exact_p_value"] == p_value
+
+
+def test_probability_matches_independent_binomial_sum() -> None:
+    for improved in range(40):
+        for regressed in range(40):
+            total = improved + regressed
+            expected = min(
+                1.0, 2 * sum(comb(total, i) for i in range(min(improved, regressed) + 1)) / 2**total
+            )
+            probability, exponent = _exact_p_value(improved, regressed)
+            assert probability == expected
+            assert exponent == pytest.approx(log10(expected), abs=1e-12)
+
+
+def test_gate_preserves_log_probability_below_float_precision(tmp_path: Path) -> None:
+    baseline, candidate = tmp_path / "base.json", tmp_path / "candidate.json"
+    ids = [str(i) for i in range(1500)]
+    report(baseline, [], ids)
+    report(candidate, ids, [])
+    result = runner.invoke(app, ["eval", "gate", str(baseline), str(candidate)])
+    assert result.exit_code == 0
+    output = json.loads(result.stdout)
+    assert output["mcnemar_exact_p_value"] == 0.0
+    assert output["mcnemar_log10_p_value"] == pytest.approx(-1499 * log10(2))
 
 
 @pytest.mark.parametrize(

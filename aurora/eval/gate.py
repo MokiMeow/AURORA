@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from math import log10
 from pathlib import Path
 
 PIN_DIGEST_FIELDS = {"report_sha256", "dataset_sha256", "grader_sha256"}
@@ -61,16 +62,19 @@ def _graded_cases(data: bytes) -> tuple[set[str], set[str]]:
     return resolved, unresolved
 
 
-def _exact_p_value(improvements: int, regressions: int) -> float:
+def _exact_p_value(improvements: int, regressions: int) -> tuple[float, float]:
     discordant = improvements + regressions
     if discordant == 0 or abs(improvements - regressions) <= 1:
-        return 1.0
+        return 1.0, 0.0
     # Sum the smaller tail of Binomial(discordant, 0.5) using exact integer counts.
     term = tail = 1
     for i in range(1, min(improvements, regressions) + 1):
         term = term * (discordant - i + 1) // i
         tail += term
-    return min(1.0, (2 * tail) / (1 << discordant))
+    numerator = 2 * tail
+    probability = min(1.0, numerator / (1 << discordant))
+    log_probability = min(0.0, log10(numerator) - discordant * log10(2))
+    return probability, log_probability
 
 
 def _file_sha256(path: Path) -> str:
@@ -157,6 +161,7 @@ def compare_swebench_runs(
                 raise ValueError(f"Pinned {label} differs between baseline and candidate")
             comparability[field] = base_pin[field]
         comparability["mode"] = "matching_pins"
+    p_value, log_p_value = _exact_p_value(len(improved), len(regressed))
     return {
         "status": "pass" if len(regressed) <= max_regressions else "fail",
         "case_count": len(base_ids),
@@ -167,6 +172,7 @@ def compare_swebench_runs(
         "improved_ids": improved,
         "regressed_ids": regressed,
         "max_regressions": max_regressions,
-        "mcnemar_exact_p_value": _exact_p_value(len(improved), len(regressed)),
+        "mcnemar_exact_p_value": p_value,
+        "mcnemar_log10_p_value": log_p_value,
         "comparability": comparability,
     }

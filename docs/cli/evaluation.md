@@ -22,6 +22,8 @@ The gate reads the two SWE-bench run summaries offline. Both reports must grade 
 
 The JSON output lists which instances improved or regressed, counts stable outcomes, and reports an exact two-sided McNemar p-value for the discordant pairs. The p-value describes statistical evidence under the independent-pairs assumption. The release verdict uses the explicit case budget, which defaults to zero regressions. Set `--max-regressions N` if your release policy permits a larger budget. Improvements never cancel a regression. [NIST McNemar test](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/mcnemar.htm)
 
+`mcnemar_log10_p_value` preserves the probability's base-10 logarithm when a very small p-value rounds to zero in `mcnemar_exact_p_value`.
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Valid comparison within the regression budget |
