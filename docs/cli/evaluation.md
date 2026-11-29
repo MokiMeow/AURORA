@@ -24,6 +24,8 @@ On Windows, a reader can briefly prevent replacement while it keeps the prior fi
 
 Every run writes a `*_governance.json` receipt beside its raw and compliance artifacts. The `eval run` response includes the receipt path and its exact SHA-256. Retain the run-specific file and digest for release verification. The suite's `*_latest.json` can advance when another run completes. A failed latest-alias update leaves the run receipt available. [SLSA guidance on distributing provenance](https://slsa.dev/spec/v1.2/distributing-provenance)
 
+The raw and compliance receipts and the completion event identify the producing `aurora-se` package and its version. The identity fields label the suite runner as a configured subprocess without storing its command or arguments. Planner and executor versions are `unknown` in new completion events. The package version is a release label. Record the runner's build and exact input digests separately when producing benchmark evidence. [Python package metadata](https://packaging.python.org/en/latest/specifications/core-metadata/)
+
 Set `sbom_source` in a suite's YAML config to a CycloneDX JSON file produced for the evaluated environment. A relative path is resolved from the suite's `dataset` directory. AURORA checks the document header and component entries, preserves the supplied bytes in the run artifacts, and embeds the document in the checksummed governance bundle. The compliance report records missing, invalid, or unconfigured evidence explicitly. This check establishes the document's basic shape. Use your producer's schema validation and provenance controls to establish its accuracy. [CycloneDX JSON reference](https://cyclonedx.org/docs/1.6/json/)
 
 ## Gate a SWE-bench candidate

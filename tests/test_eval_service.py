@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from aurora import __version__
 from aurora.eval.config import (
     AnalyticsConfig,
     DatasetManagerConfig,
@@ -19,6 +20,7 @@ from aurora.eval.config import (
 )
 from aurora.eval.service import EvaluationService
 from aurora.governance.integrity import verify_manifest
+from aurora.telemetry.pdca import PDCAEntry
 from cli.main import app
 
 
@@ -75,14 +77,22 @@ def config(tmp_path: Path) -> EvaluationConfig:
 
 
 def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
+    workspace = config.results_dir.parent
+    monkeypatch.chdir(workspace)
+    legacy = {"planner_version": "main", "executor_version": "main"}
+    PDCAEntry("Check", "evaluation_complete", legacy)
     suite = config.suites["lite"]
+    private_argument = "synthetic-private-runner-argument"
+    suite.command.append(private_argument)
     suite.sbom_source = Path("real-sbom.json")
     suite.dataset_path.mkdir(parents=True)
     document = b'{"bomFormat":"CycloneDX", "specVersion":"1.6", "version":1, "components":[{"name":"demo","type":"library"}]}\n'
     (suite.dataset_path / suite.sbom_source).write_bytes(document)
 
     def fake_run(*args, **kwargs):
-        return _emit_process(DummyProcess(), **kwargs)
+        process = DummyProcess()
+        process.stdout += "\nPRODUCER=fixture value\nRUNNER_KIND=fixture value"
+        return _emit_process(process, **kwargs)
 
     monkeypatch.setattr("subprocess.run", fake_run)
 
@@ -99,6 +109,7 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     assert metrics["success_rate"] == 0.8
     assert metrics["success_rate_source"] == "reported"
     assert metrics["patch_correct"] == 3
+    assert "producer" not in metrics and "runner_kind" not in metrics
     manifest = json.loads(config.dataset_manager.manifest_path.read_text(encoding="utf-8"))
     assert "lite" in manifest
     bundle = json.loads(
@@ -107,6 +118,30 @@ def test_evaluation_service_runs_and_generates_artifacts(monkeypatch, config):
     assert bundle["evaluation"]["sbom_evidence_status"] == "provided"
     assert json.loads(bundle["sbom_status"]) == json.loads(document)
     assert verify_manifest(bundle) == []
+    raw = json.loads(result.output_path.read_bytes())
+    execution = {
+        "producer": {"package": "aurora-se", "version": __version__},
+        "runner_kind": "configured_subprocess",
+    }
+    for receipt in (raw, bundle["evaluation"]):
+        assert {key: receipt[key] for key in execution} == execution
+        assert private_argument not in json.dumps(receipt)
+    history = workspace / "telemetry/pdca.jsonl"
+    completed = [
+        row["payload"]
+        for line in history.read_bytes().splitlines()
+        if (row := json.loads(line))["event"] == "evaluation_complete"
+    ]
+    assert completed[0] == legacy
+    assert completed[1]["planner_version"] == completed[1]["executor_version"] == "unknown"
+    assert {key: completed[1][key] for key in execution} == execution
+    assert private_argument not in json.dumps(completed[1])
+    export = workspace / "artifacts/pdca-export.jsonl"
+    exported = CliRunner().invoke(app, [
+        "telemetry", "export", "--source", str(history), "--destination", str(export)
+    ])
+    assert exported.exit_code == 0, exported.output
+    assert export.read_bytes() == history.read_bytes()
 
 
 @pytest.mark.parametrize("status", ["not_configured", "missing", "invalid"])

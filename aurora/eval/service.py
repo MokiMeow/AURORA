@@ -16,6 +16,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Optional
 from uuid import uuid4
 
+from aurora import __version__
 from aurora.files import file_sha256, write_atomic
 
 from ..governance.bundle import assemble_bundle
@@ -99,8 +100,13 @@ class EvaluationService:
         result_path = suite.artifacts_dir / f"{suite_name}_{run_id}_raw.json"
         metrics_path = self._config.results_dir / f"{suite_name}_{run_id}_metrics.json"
         compliance_path = suite.artifacts_dir / f"{suite_name}_{run_id}_compliance.json"
+        execution = {
+            "producer": {"package": "aurora-se", "version": __version__},
+            "runner_kind": "configured_subprocess",
+        }
         raw_result = {
             **self._run_command(suite),
+            **execution,
             "suite": suite_name,
             "profile": suite.profile,
             "run_id": run_id,
@@ -118,6 +124,7 @@ class EvaluationService:
         compliance_report = self._build_compliance_report(
             suite, metrics, sbom_path, sbom_status, telemetry_path
         )
+        compliance_report.update(execution)
         write_atomic(compliance_path, json.dumps(compliance_report, indent=2).encode("utf-8"))
 
         issues = self._evaluate_compliance(compliance_report)
@@ -130,8 +137,9 @@ class EvaluationService:
                 "metrics": metrics,
                 "compliance": compliance_report,
                 "run_id": run_id,
-                "planner_version": self._planner_version(),
-                "executor_version": self._executor_version(),
+                **execution,
+                "planner_version": "unknown",
+                "executor_version": "unknown",
                 "reward_stats": self._reward_snapshot(),
                 "compliance_issues": issues,
             },
@@ -220,6 +228,7 @@ class EvaluationService:
             *metrics, "failure_reason", "baseline", "compare_against",
             "success_rate_source", "reported_success_rate", "stdout_omitted_bytes", "stderr_omitted_bytes",
             "runner_measurement_issues",
+            "producer", "runner_kind", "planner_version", "executor_version",
         }
         measurement_issues: dict[str, str] = {}
         for line in stdout.splitlines():
@@ -343,12 +352,6 @@ class EvaluationService:
         compare_dir.mkdir(parents=True, exist_ok=True)
         output = compare_dir / f"{suite.name}_sbom_diff.json"
         diff_sbom(prev, current, output)
-
-    def _planner_version(self) -> str:
-        return "main"
-
-    def _executor_version(self) -> str:
-        return "main"
 
     def _reward_snapshot(self) -> dict[str, Any]:
         reward_log = Path("artifacts/reward_reports/latest_reward.json")

@@ -6,7 +6,10 @@ import os
 import subprocess
 import sys
 import zipfile
+from email import message_from_bytes
 from pathlib import Path
+
+from aurora import __version__
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RESOURCE_TREES = ("configs", "policies", "prompts", "queries", "scripts")
@@ -25,6 +28,10 @@ def test_wheel_contains_runtime_resources_and_license(tmp_path: Path) -> None:
 
     with zipfile.ZipFile(wheel_path) as archive:
         names = archive.namelist()
+        metadata_path, = (name for name in names if name.endswith(".dist-info/METADATA"))
+        metadata = message_from_bytes(archive.read(metadata_path))
+        assert metadata["Name"] == "aurora-se"
+        assert metadata["Version"] == __version__
         for relative_path in ("docs/governance/ethics_charter.md", "docs/operations/SLOs.md"):
             assert archive.read(f"aurora/resources/{relative_path}") == (
                 PROJECT_ROOT / relative_path
