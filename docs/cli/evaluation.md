@@ -47,12 +47,15 @@ Run `python -m pytest tests/test_eval_gate.py` for examples including an improve
 The SWE-bench runners are provisioned separately from AURORA. Have the trusted producing job record the exact dataset snapshot file passed to the harness and a grader lock file covering the harness commit, relevant grader flags, and immutable image digests where applicable. Generate each sidecar from that run's actual inputs and preserve it with the run summary in the CI artifact store. [SWE-bench harness options](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/run_evaluation.py), [Dataset revisions](https://huggingface.co/docs/datasets/loading), [Image digests](https://docs.docker.com/dhi/explore/security-concepts/digests/)
 
 ```powershell
-aurora-se eval pin baseline/results.json --dataset baseline/dataset.json --grader baseline/grader.lock |
+aurora-se eval pin baseline/results.json --dataset baseline/dataset.jsonl --grader baseline/grader.lock |
     Set-Content -Encoding Ascii baseline/results.pin.json
-aurora-se eval pin candidate/results.json --dataset candidate/dataset.json --grader candidate/grader.lock |
+aurora-se eval pin candidate/results.json --dataset candidate/dataset.jsonl --grader candidate/grader.lock |
     Set-Content -Encoding Ascii candidate/results.pin.json
 aurora-se eval gate baseline/results.json candidate/results.json --require-pins `
-    --baseline-pin baseline/results.pin.json --candidate-pin candidate/results.pin.json
+    --baseline-pin baseline/results.pin.json --candidate-pin candidate/results.pin.json `
+    --dataset /trusted/dataset.jsonl
 ```
 
 The SHA-256 sidecar binds the exact summary bytes to the hashes of the two supplied files. The gate rejects a single pin, a stale summary digest, or differing dataset or grader hashes. Matching pins report `comparability.mode: matching_pins`. Pins are unsigned and can be regenerated. They record the producer's choice of input files, so their value depends on the producer, the completeness of the grader lock, and the integrity of the artifact store.
+
+Use `--dataset` with an independently retained copy of the exact local JSON or JSONL file passed to both runs. The gate checks every `instance_id` against both graded cohorts and lists missing and extra IDs per run. When pins are supplied, the file bytes must also match their dataset SHA-256. A successful comparison includes `dataset_cohort_verified: true`. If a run intentionally used a subset, use that subset file as the input to both runs and to the gate. Use JSONL to read large snapshots one row at a time. [SWE-bench local dataset loader](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/utils.py)

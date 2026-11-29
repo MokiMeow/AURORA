@@ -1211,12 +1211,19 @@ def eval_gate(
     baseline_pin: Annotated[Path | None, typer.Option("--baseline-pin", exists=True, dir_okay=False)] = None,
     candidate_pin: Annotated[Path | None, typer.Option("--candidate-pin", exists=True, dir_okay=False)] = None,
     require_pins: Annotated[bool, typer.Option("--require-pins")] = False,
+    dataset: Annotated[
+        Path | None,
+        typer.Option(
+            "--dataset", exists=True, dir_okay=False,
+            help="Check both cohorts against this local SWE-bench JSON or JSONL snapshot.",
+        ),
+    ] = None,
 ) -> None:
     """Check case-level regressions across two SWE-bench results.json summaries."""
     try:
         report = compare_swebench_runs(
             baseline, candidate, max_regressions, baseline_pin=baseline_pin,
-            candidate_pin=candidate_pin, require_pins=require_pins,
+            candidate_pin=candidate_pin, require_pins=require_pins, dataset=dataset,
         )
     except ValueError as exc:
         typer.echo(json.dumps({"status": "invalid", "reason": str(exc)}))

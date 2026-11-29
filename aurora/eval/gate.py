@@ -3,8 +3,10 @@
 import hashlib
 import json
 import re
+from collections.abc import Callable, Iterator
 from math import log10
 from pathlib import Path
+from typing import IO
 
 from aurora.files import file_sha256
 
@@ -15,7 +17,7 @@ def _distinct_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields: dict[str, object] = {}
     for key, value in pairs:
         if key in fields:
-            raise ValueError(f"Duplicate report field {key!a}")
+            raise ValueError(f"Duplicate JSON field {key!a}")
         fields[key] = value
     return fields
 
@@ -147,6 +149,44 @@ def _read_run(
     return resolved, unresolved, pin
 
 
+def _dataset_rows(
+    stream: IO[bytes], suffix: str, update_checksum: Callable[[bytes], None]
+) -> Iterator[object]:
+    if suffix == ".json":
+        raw = stream.read()
+        update_checksum(raw)
+        rows = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_fields)
+        if not isinstance(rows, list):
+            raise ValueError("Expected a JSON array of dataset rows")
+        yield from rows
+        return
+    for index, raw in enumerate(stream, 1):
+        update_checksum(raw)
+        try:
+            yield json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_fields)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(f"Invalid JSONL dataset row {index}: {exc}") from exc
+
+
+def _dataset_cohort(path: Path) -> tuple[set[str], str]:
+    suffix = path.suffix.lower()
+    if suffix not in {".json", ".jsonl"}:
+        raise ValueError("Expected a .json or .jsonl dataset snapshot")
+    checksum = hashlib.sha256()
+    cases: set[str] = set()
+    with path.open("rb") as stream:
+        for index, row in enumerate(_dataset_rows(stream, suffix, checksum.update), 1):
+            case = row.get("instance_id") if isinstance(row, dict) else None
+            if not isinstance(case, str) or not case.strip():
+                raise ValueError(f"Dataset row {index} needs a nonempty instance_id")
+            if case in cases:
+                raise ValueError(f"Duplicate instance_id in dataset row {index}")
+            cases.add(case)
+    if not cases:
+        raise ValueError("Dataset snapshot must contain at least one instance")
+    return cases, checksum.hexdigest()
+
+
 def compare_swebench_runs(
     baseline: Path,
     candidate: Path,
@@ -155,6 +195,7 @@ def compare_swebench_runs(
     baseline_pin: Path | None = None,
     candidate_pin: Path | None = None,
     require_pins: bool = False,
+    dataset: Path | None = None,
 ) -> dict:
     """Return a deterministic verdict and case-ID changes for the same graded cohort."""
     if max_regressions < 0:
@@ -165,6 +206,21 @@ def compare_swebench_runs(
     new_pass, new_fail, new_pin = _read_run(candidate, candidate_pin, "Candidate")
 
     base_ids, new_ids = base_pass | base_fail, new_pass | new_fail
+    dataset_sha256 = None
+    if dataset is not None:
+        try:
+            expected_ids, dataset_sha256 = _dataset_cohort(dataset)
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            raise ValueError(f"Dataset snapshot: {exc}") from exc
+        if base_ids != expected_ids or new_ids != expected_ids:
+            return {
+                "status": "invalid",
+                "reason": "Reports do not cover the supplied dataset cohort",
+                "baseline_missing_ids": sorted(expected_ids - base_ids),
+                "baseline_extra_ids": sorted(base_ids - expected_ids),
+                "candidate_missing_ids": sorted(expected_ids - new_ids),
+                "candidate_extra_ids": sorted(new_ids - expected_ids),
+            }
     if base_ids != new_ids:
         return {
             "status": "invalid",
@@ -175,7 +231,7 @@ def compare_swebench_runs(
 
     improved = sorted(base_fail & new_pass)
     regressed = sorted(base_pass & new_fail)
-    comparability = {"mode": "legacy_unpinned"}
+    comparability: dict[str, str | bool] = {"mode": "legacy_unpinned"}
     if base_pin is not None and new_pin is not None:
         for field, label in (
             ("dataset_sha256", "dataset snapshot"),
@@ -185,6 +241,10 @@ def compare_swebench_runs(
                 raise ValueError(f"Pinned {label} differs between baseline and candidate")
             comparability[field] = base_pin[field]
         comparability["mode"] = "matching_pins"
+    if dataset_sha256 is not None:
+        if base_pin is not None and base_pin["dataset_sha256"] != dataset_sha256:
+            raise ValueError("Supplied dataset bytes do not match the pinned SHA-256")
+        comparability.update(dataset_cohort_verified=True, dataset_sha256=dataset_sha256)
     p_value, log_p_value = _exact_p_value(len(improved), len(regressed))
     return {
         "status": "pass" if len(regressed) <= max_regressions else "fail",

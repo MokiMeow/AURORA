@@ -151,6 +151,86 @@ def _pin(summary: Path, dataset: Path, grader: Path, output: Path) -> dict:
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize(
+    ("name", "contents"),
+    [
+        ("dataset.json", b'[{"instance_id":"one"},{"instance_id":"two"}]'),
+        ("dataset.jsonl", b'{"instance_id":"one"}\r\n{"instance_id":"two"}\r\n'),
+    ],
+)
+def test_gate_checks_actual_dataset_cohort_and_pinned_bytes(tmp_path: Path, name, contents):
+    baseline, candidate = tmp_path / "baseline.json", tmp_path / "candidate.json"
+    dataset, grader = tmp_path / name, tmp_path / "grader.lock"
+    baseline_pin, candidate_pin = tmp_path / "baseline.pin", tmp_path / "candidate.pin"
+    dataset.write_bytes(contents)
+    grader.write_bytes(b"fixture grader")
+    status = ["eval", "gate", str(baseline), str(candidate)]
+    pins = ["--require-pins", "--baseline-pin", str(baseline_pin), "--candidate-pin", str(candidate_pin)]
+    cohort = ["--dataset", str(dataset)]
+    report(baseline, ["one"], [])
+    report(candidate, ["one"], [])
+    _pin(baseline, dataset, grader, baseline_pin)
+    _pin(candidate, dataset, grader, candidate_pin)
+    assert runner.invoke(app, [*status, *pins]).exit_code == 0
+
+    omitted = runner.invoke(app, [*status, *pins, *cohort])
+    assert omitted.exit_code == 2
+    failure = json.loads(omitted.stdout)
+    assert failure["baseline_missing_ids"] == failure["candidate_missing_ids"] == ["two"]
+    assert failure["baseline_extra_ids"] == failure["candidate_extra_ids"] == []
+
+    report(baseline, ["one"], ["two"])
+    report(candidate, ["one", "two"], [])
+    expected = _pin(baseline, dataset, grader, baseline_pin)
+    _pin(candidate, dataset, grader, candidate_pin)
+    complete = runner.invoke(app, [*status, *pins, *cohort])
+    assert complete.exit_code == 0
+    assert json.loads(complete.stdout)["comparability"]["dataset_cohort_verified"] is True
+    assert json.loads(complete.stdout)["comparability"]["dataset_sha256"] == expected["dataset_sha256"]
+
+    dataset.write_bytes(contents.replace(b'"one"', b'"one", "metadata":true'))
+    changed = runner.invoke(app, [*status, *pins, *cohort])
+    assert changed.exit_code == 2
+    assert "Supplied dataset bytes do not match the pinned SHA-256" in changed.stdout
+
+
+@pytest.mark.parametrize(
+    ("contents", "problem"),
+    [
+        (b'', "must contain at least one instance"),
+        (b'{"instance_id":"case"}\n{"instance_id":"case"}\n', "Duplicate instance_id"),
+        (b'{"repo":"not an identifier"}\n', "needs a nonempty instance_id"),
+        (b'{"instance_id":"case"}\nmalformed', "Invalid JSONL dataset row 2"),
+    ],
+)
+def test_gate_rejects_malformed_dataset_rows(tmp_path: Path, contents, problem):
+    baseline = tmp_path / "summary.json"
+    dataset = tmp_path / "dataset.jsonl"
+    report(baseline, ["case"], [])
+    dataset.write_bytes(contents)
+    result = runner.invoke(
+        app, ["eval", "gate", str(baseline), str(baseline), "--dataset", str(dataset)]
+    )
+    assert result.exit_code == 2
+    assert problem in json.loads(result.stdout)["reason"]
+
+
+def test_gate_lists_each_runs_extra_and_missing_instances(tmp_path: Path):
+    baseline, candidate, dataset = [tmp_path / name for name in ("base.json", "new.json", "data.json")]
+    report(baseline, ["a"], ["baseline-only"])
+    report(candidate, ["b"], ["candidate-only"])
+    dataset.write_bytes(b'[{"instance_id":"a"},{"instance_id":"b"}]')
+    result = runner.invoke(
+        app, ["eval", "gate", str(baseline), str(candidate), "--dataset", str(dataset)]
+    )
+    assert result.exit_code == 2
+    failure = json.loads(result.stdout)
+    assert failure["baseline_missing_ids"] == ["b"]
+    assert failure["baseline_extra_ids"] == ["baseline-only"]
+    assert failure["candidate_missing_ids"] == ["a"]
+    assert failure["candidate_extra_ids"] == ["candidate-only"]
+
+
 def test_strict_gate_requires_two_comparable_pins(tmp_path: Path) -> None:
     baseline, candidate = tmp_path / "baseline.json", tmp_path / "candidate.json"
     dataset, grader = tmp_path / "dataset.json", tmp_path / "grader.lock"
