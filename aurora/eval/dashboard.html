@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AURORA · Evaluation Trend</title>
+<style>
+* { box-sizing: border-box }
+body { margin: auto; padding: 28px 4%; max-width: 1280px; background: #f4f6fa; color: #16233b;
+  font: 15px/1.5 system-ui,sans-serif; font-variant-numeric: tabular-nums }
+header, .filters, .metrics, .legend, .issues { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+header { border-bottom: 1px solid #d4dce8; padding-bottom: 18px; justify-content: space-between }
+header b { letter-spacing: .14em; display: inline-flex; align-items: center; gap: 9px }
+header svg { width: 28px; height: 28px }
+h1 { margin: 26px 0 8px; font-size: clamp(30px, 4vw, 46px); letter-spacing: -.05em; line-height: 1.1 }
+h2 { font-size: 19px; letter-spacing: -.03em; margin: 0 }
+p, small, label, header span { color: #4e607a }
+p { margin: 0 0 18px }
+label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; min-width: 0; flex: 1 1 180px }
+button, input, select { font: 15px system-ui,sans-serif; color: inherit; background: white;
+  border: 1px solid #b9c5d7; padding: 10px 12px; height: 44px; border-radius: 8px; min-width: 0; max-width: 100% }
+button, select { cursor: pointer }
+button:hover { background: #eaf2ff }
+:focus-visible { outline: 3px solid #1566d9; outline-offset: 3px }
+.filters { align-items: end; margin: 24px 0 }
+.filters button { background: #16233b; color: white; padding-inline: 22px }
+.filters button:hover { background: #274265 }
+.metrics { gap: 0; border: 1px solid #dde4ef; border-radius: 14px; background: white }
+.metrics div { flex: 1; padding: 20px 24px; min-width: 0 }
+.metrics div+div { border-left: 1px solid #e0e5ee }
+.metrics span { display: block; font-size: 28px; font-weight: 650; letter-spacing: -.045em }
+.metrics small { font-weight: 550; font-size: 13px }
+#failed { color: #aa351e }
+#rates { color: #007565 }
+.panel { background: white; border: 1px solid #dde4ef; border-radius: 14px; margin-top: 18px; padding: 22px }
+.legend { gap: 18px; font-size: 13px }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px }
+.legend .rate::before { background: #007565; border-radius: 50% }
+.legend .latency::before { background: #9cbaf4 }
+#chart { height: 296px }
+.issues { margin-top: 16px; gap: 8px; font-size: 14px }
+.issues:empty { display: none }
+.issues span { padding: 5px 10px; border-radius: 6px; background: #fff0e9; color: #8c331a; overflow-wrap: anywhere }
+.scroll { overflow-x: auto }
+table { border-collapse: collapse; width: 100%; font-size: 14px }
+td, th { padding: 13px 10px; text-align: left; border-bottom: 1px solid #e5ebf4; overflow-wrap: anywhere }
+th { color: #4e607a; font-weight: 550 }
+td:first-child { font-family: ui-monospace,monospace; max-width: 26ch }
+td:nth-child(4), td:nth-child(5) { white-space: nowrap }
+tr[data-status=Failed] td:nth-child(3) { color: #aa351e; font-weight: 600 }
+tr:focus, tbody tr:hover { background: #edf5ff }
+[hidden] { display: none !important }
+@media(max-width:680px) {
+  body { padding: 18px 4% }
+  .metrics div { flex: 1 1 50%; padding: 12px }
+  .metrics span { font-size: 23px }
+  .metrics div:nth-child(3) { border-left: none }
+  .panel { padding: 14px }
+  .legend h2 { width: 100% }
+  .legend { gap: 8px }
+  .filters label:last-of-type { flex-basis: 130px }
+  label { flex-basis: 100% }
+  .filters button { flex: 1; padding-inline: 10px }
+}
+@media print { .filters, .modebar { display: none } .scroll { overflow: visible } td, th { padding: 5px } }
+</style>
+</head>
+<body>
+<header><b><svg aria-hidden="true" viewBox="0 0 28 28"><rect width="28" height="28" rx="7" fill="#16233b"/>
+<path d="M6 21 14 6l8 15M10 16h8" stroke="#64edca" stroke-width="2.7" fill="none"/></svg>AURORA</b>
+<span>Evaluation report</span></header>
+<main>
+<h1>Evaluation Trend</h1>
+<p>Only complete, successful runs with a reported benchmark score contribute a rate.</p>
+<form class="filters" hidden>
+<label>Suite<select id="suite"><option value="">All suites</option></select></label>
+<label>Find a run<input type="search" id="query" placeholder="Run ID or failure reason"></label>
+<label>Show<select id="subset">
+<option value="all">All runs</option><option value="failed">Runner failures</option>
+<option value="missing">No reported rate</option><option value="reported">Reported rates</option>
+</select></label><button type="reset">Reset</button>
+</form>
+<div id="analysis" hidden>
+<section class="metrics" aria-label="Selection summary" role="status">
+<div><small>Runs shown</small><span id="count"></span></div>
+<div><small>Reported rates</small><span id="rates"></span></div>
+<div><small>Runner failures</small><span id="failed"></span></div>
+<div><small>Median latency</small><span id="median"></span></div>
+</section>
+<section class="panel" id="trends">
+<div class="legend"><h2>Run history</h2><span class="rate">Success rate</span><span class="latency">Latency (s)</span></div>
+<div id="chart" aria-hidden="true"></div>
+<small id="hint"></small>
+<div class="issues" aria-label="Failure reasons"></div>
+</section>
+</div>
+<section class="panel">
+<h2>Run details</h2>
+<p id="empty" hidden>No runs match these filters. Reset to see all runs.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Results by run">
+<table>
+<thead><tr><th>Run ID</th><th>Suite</th><th>Runner</th><th>Success rate</th><th>Latency</th><th>Failure reason</th></tr></thead>
+<tbody><!-- RUNS --></tbody>
+</table>
+</div>
+</section>
+</main>
+<script>/* PLOTLY */</script>
+<script>
+"use strict";
+const get = selector => document.querySelector(selector);
+const rows = Array.from(get("tbody").rows);
+const suite = get("#suite"), query = get("#query"), subset = get("#subset");
+const chart = get("#chart");
+for (const name of [...new Set(rows.map(r => r.cells[1].textContent))].sort()) {
+  suite.add(new Option(name, name));
+}
+function seconds(value) {
+  return value == null ? "—" : Number(value.toPrecision(4)) + " s";
+}
+function median(values) {
+  const sorted = values.filter(v => v !== null).sort((a,b) => a-b);
+  const mid = Math.floor(sorted.length/2);
+  if (!sorted.length) return null;
+  return sorted.length%2 ? sorted[mid] : sorted[mid-1]/2 + sorted[mid]/2;
+}
+function draw(rates, delays) {
+  const axis = {fixedrange:true, gridcolor:"#edf1f6", zeroline:false, tickfont:{color:"#4e607a"}};
+  const x = rates.map((_,i) => i+1);
+  const step = Math.max(1, Math.ceil(x.length / (chart.clientWidth < 450 ? 4 : 10)));
+  const singleSuite = new Set(visible.map(row => row.cells[1].textContent)).size === 1;
+  Plotly.react(chart, [
+    {type:"bar", x, y:delays, marker:{color:"#9cbaf4"},
+      hovertemplate:"Latency %{y:.4g} s<extra></extra>"},
+    {type:"scatter", x, y:rates, yaxis:"y2", mode:singleSuite ? "lines+markers" : "markers", marker:{size:8},
+      line:{color:"#007565",width:2}, hovertemplate:"Success %{y:.2%}<extra></extra>"}
+  ], {
+    showlegend:false, margin:{l:48,r:48,t:36,b:36}, hovermode:"x unified",
+    xaxis:{tickprefix:"#",showgrid:false,tickmode:"array",tickvals:x.filter((_,i) => i % step === 0)},
+    yaxis:{...axis,side:"right",rangemode:"tozero",showgrid:false,tickformat:".3~g",
+      ticksuffix:" s",visible:delays.some(v => v !== null)},
+    yaxis2:{...axis,side:"left",overlaying:"y",range:[-0.03,1.03],tickformat:".0%",
+      visible:rates.some(v => v !== null)}
+  }, {responsive:true, displaylogo:false, modeBarButtonsToRemove:["lasso2d","select2d"]});
+}
+let visible = [];
+function refresh() {
+  const term = query.value.trim().toLowerCase();
+  visible = rows.filter(row => {
+    const d = row.dataset;
+    const show = (suite.selectedIndex === 0 || row.cells[1].textContent === suite.value) &&
+      (!term || [0,5].some(i => row.cells[i].textContent.toLowerCase().includes(term))) &&
+      (subset.value === "all" || (subset.value === "failed" && d.status === "Failed") ||
+       (subset.value === "missing" && !d.rate) || (subset.value === "reported" && d.rate));
+    row.hidden = !show;
+    return show;
+  });
+  const rates = visible.map(r => r.dataset.rate ? Number(r.dataset.rate) : null);
+  const delays = visible.map(r => r.dataset.delay ? Number(r.dataset.delay) : null);
+  const failures = visible.filter(r => r.dataset.status === "Failed");
+  const reasons = new Map();
+  for (const row of failures) {
+    const reason = row.cells[5].textContent;
+    reasons.set(reason, (reasons.get(reason) || 0) + 1);
+  }
+  get(".issues").replaceChildren();
+  for (const [name, count] of [...reasons].sort((a,b) => b[1]-a[1])) {
+    const chip = document.createElement("span");
+    chip.textContent = name + " × " + count;
+    get(".issues").append(chip);
+  }
+  get("#count").textContent = visible.length + " / " + rows.length;
+  get("#rates").textContent = rates.filter(r => r !== null).length;
+  get("#failed").textContent = failures.length;
+  get("#median").textContent = seconds(median(delays));
+  get("#empty").hidden = visible.length > 0;
+  get("#trends").hidden = visible.length === 0;
+  const plotted = rates.some(r => r !== null) || delays.some(d => d !== null);
+  chart.hidden = !plotted;
+  get("#hint").textContent = plotted ?
+    "Ordered by run ID. Select a point or bar to find its row. Gaps indicate missing measurements." :
+    "No reported rates or latency measurements in this selection.";
+  if (plotted) draw(rates, delays);
+}
+get(".filters").hidden = get("#analysis").hidden = false;
+get(".filters").onsubmit = event => event.preventDefault();
+get(".filters").oninput = refresh;
+get(".filters").onreset = () => requestAnimationFrame(refresh);
+refresh();
+if (chart.on) chart.on("plotly_click", event => {
+  const row = visible[event.points[0].pointNumber];
+  if (row) { row.focus(); row.scrollIntoView({block:"center"}); }
+});
+</script>
+</body>
+</html>

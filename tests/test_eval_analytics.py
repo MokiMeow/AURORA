@@ -144,3 +144,35 @@ def test_partial_csv_failure_preserves_existing_export(tmp_path: Path, monkeypat
         "metrics.csv",
         "metrics.csv.lock.sqlite3",
     }
+
+
+def test_offline_dashboard_distinguishes_unreported_and_zero(tmp_path: Path):
+    common = {
+        "suite": "suite <A>",
+        "run_id": "duplicate",
+        "exit_code": 0,
+        "success_rate": 0,
+        "outcome": "passed",
+        "latency_seconds": 0,
+    }
+    for name, source in [("a", "reported"), ("b", "runner_exit")]:
+        (tmp_path / f"{name}_metrics.json").write_text(
+            json.dumps(common | {"success_rate_source": source}), encoding="utf-8"
+        )
+    (tmp_path / "c_metrics.json").write_text(
+        json.dumps({"failure_reason": "</td><b>reason</b>", "exit_code": 1, "latency": -1}),
+        encoding="utf-8",
+    )
+    output = tmp_path / "trend.html"
+    generate_dashboard(tmp_path, output)
+    page = output.read_text(encoding="utf-8")
+    assert page.startswith("<!doctype html>")
+    assert "<script src=" not in page
+    rows = page.split("<tbody>")[1].split("</tbody>")[0]
+    assert rows.count("<td>duplicate</td>") == 2
+    assert 'data-rate="0.0" data-delay="0.0"' in rows
+    assert 'data-rate="" data-delay="0.0"' in rows
+    assert 'data-status="Failed" data-rate="" data-delay=""' in rows
+    assert "<td>suite &lt;A&gt;</td>" in rows
+    assert "&lt;/td&gt;&lt;b&gt;reason&lt;/b&gt;" in rows
+    assert "<b>reason</b>" not in rows

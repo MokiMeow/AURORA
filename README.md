@@ -55,3 +55,17 @@ to hide unchanged fields. Each row labels an addition, removal or change,
 even when a value is null. A null delta means no numeric difference could be
 computed reliably. Boolean flags are categorical and integer counts retain
 full precision. Malformed reports exit with status 2.
+
+### Review evaluation runs offline
+
+Run `python -m cli.main eval report --config configs/eval.yaml` and open
+the printed dashboard path. The HTML includes its chart library so it
+works offline. Filter by suite, search run IDs or failure reasons, and
+select a bar or point to inspect its row. The table is readable without
+JavaScript. The report contains all available suites even when you use
+`--suite` to narrow the terminal summary.
+
+The success rate describes a benchmark measurement. A successful process
+exit alone leaves the rate blank. The median uses available nonnegative
+latencies in the current selection. Runs are ordered by ID, and a trend
+line appears when the selection contains a single suite.
