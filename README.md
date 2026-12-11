@@ -47,3 +47,11 @@ Optionally install Git hooks with `pre-commit install` and start local services
 with `docker compose up -d`. See `docs/quickstart.md` for the full local workflow.
 
 SWE-Bench workflows are manual by design. Before dispatching one, place the corresponding licensed dataset and runner under `datasets/swe-bench-*`; the workflow validates those inputs and fails clearly when they are absent.
+
+### See what changed between evaluations
+
+Run `python -m cli.main eval compare baseline.json candidate.json --changes-only`
+to hide unchanged fields. Each row labels an addition, removal or change,
+even when a value is null. A null delta means no numeric difference could be
+computed reliably. Boolean flags are categorical and integer counts retain
+full precision. Malformed reports exit with status 2.

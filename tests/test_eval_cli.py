@@ -51,3 +51,22 @@ suites:
     assert record["suite"] == "lite"
     assert record["success_rate_source"] == "legacy_unclassified"
     assert record["reported_success_rate"] is None
+
+
+def test_changes_only(tmp_path):
+    a, b = tmp_path / "old", tmp_path / "new"
+    a.write_text(json.dumps({"same": 7, "old": None, "flag": True, "counter": 2**60}))
+    b.write_text(json.dumps({"same": 7, "new": None, "flag": 1, "counter": 2**60+1}))
+    result = runner.invoke(app, ["eval", "compare", str(a), str(b), "--changes-only"])
+    assert result.exit_code == 0
+    rows = {row["metric"]: row for row in json.loads(result.stdout)}
+    assert list(rows) == ["counter", "flag", "new", "old"]
+    assert rows["counter"]["delta"] == 1
+    assert rows["flag"]["delta"] is None
+    assert rows["new"]["change"] == "added"
+    assert rows["old"]["change"] == "removed"
+    for bad in ["[]", '{"n": NaN}', '{"n": 1e400}', "{"]:
+        b.write_text(bad)
+        failure = runner.invoke(app, ["eval", "compare", str(a), str(b)])
+        assert failure.exit_code == 2
+        assert "Cannot compare metrics" in failure.stderr

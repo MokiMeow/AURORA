@@ -1181,10 +1181,15 @@ def eval_run(
 def eval_compare(
     run_a: Path = typer.Argument(..., exists=True, help="Baseline metrics JSON"),
     run_b: Path = typer.Argument(..., exists=True, help="Comparison metrics JSON"),
+    changes_only: Annotated[bool, typer.Option("--changes-only", help="List added, removed and changed fields")] = False,
 ) -> None:
     """Compare two evaluation runs and report metric deltas."""
 
-    diff = compare_metrics(run_a, run_b)
+    try:
+        diff = compare_metrics(run_a, run_b, changes_only=changes_only)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Cannot compare metrics: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     typer.echo(json.dumps(diff, indent=2))
 
 
