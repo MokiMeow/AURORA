@@ -84,3 +84,14 @@ aurora-se eval gate baseline/results.json candidate/results.json --require-pins 
 The SHA-256 sidecar binds the exact summary bytes to the hashes of the two supplied files. The gate rejects a single pin, a stale summary digest, or differing dataset or grader hashes. Matching pins report `comparability.mode: matching_pins`. Pins are unsigned and can be regenerated. They record the producer's choice of input files, so their value depends on the producer, the completeness of the grader lock, and the integrity of the artifact store.
 
 Use `--dataset` with an independently retained copy of the exact local JSON or JSONL file passed to both runs. The gate checks every `instance_id` against both graded cohorts and lists missing and extra IDs per run. When pins are supplied, the file bytes must also match their dataset SHA-256. A successful comparison includes `dataset_cohort_verified: true`. If a run intentionally used a subset, use that subset file as the input to both runs and to the gate. Use JSONL to read large snapshots one row at a time. [SWE-bench local dataset loader](https://github.com/SWE-bench/SWE-bench/blob/main/swebench/harness/utils.py)
+
+## Optional browser check
+
+With Python Playwright and Chromium installed in your development environment,
+run `python -m tests.check_dashboard_browser` from the checkout. To use a
+system browser, append `--chromium /path/to/chromium`. This is a standalone
+developer check. Report generation needs neither Playwright nor a browser.
+
+The check creates disposable metrics, loads the HTML offline at four widths
+and exercises filtering, score gaps, duplicate run IDs, keyboard navigation,
+chart export and a separate JavaScript-disabled view.
