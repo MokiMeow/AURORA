@@ -176,3 +176,26 @@ def test_offline_dashboard_distinguishes_unreported_and_zero(tmp_path: Path):
     assert "<td>suite &lt;A&gt;</td>" in rows
     assert "&lt;/td&gt;&lt;b&gt;reason&lt;/b&gt;" in rows
     assert "<b>reason</b>" not in rows
+
+
+def test_small_report_stays_self_contained_and_exposes_keyboard_inspection(tmp_path: Path):
+    for run in range(32):
+        payload = {
+            "run_id": f"sample-{run:02d}",
+            "suite": "Core",
+            "exit_code": 0,
+            "outcome": "passed",
+            "success_rate_source": "reported",
+            "success_rate": run / 32,
+            "latency_seconds": run / 3,
+        }
+        (tmp_path / f"{run}_metrics.json").write_text(json.dumps(payload), encoding="utf-8")
+    report = tmp_path / "report.html"
+    generate_dashboard(tmp_path, report)
+    page = report.read_text(encoding="utf-8")
+    # Catch accidental bundling of a chart runtime into every report.
+    assert report.stat().st_size < 64 * 1024
+    assert '<svg id="chart"' in page
+    assert 'type="range"' in page and 'aria-label="Inspect run"' in page
+    assert '<script src=' not in page
+    assert page.count('<tr tabindex="-1"') == 32

@@ -37,7 +37,20 @@ button:hover { background: #eaf2ff }
 .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px }
 .legend .rate::before { background: #007565; border-radius: 50% }
 .legend .latency::before { background: #9cbaf4 }
-#chart { height: 296px }
+#chart { display: block; width: 100%; height: 252px; cursor: crosshair }
+#save { margin-left: auto; font-size: 13px }
+.inspector { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+  background: #f1f6fd; padding: 12px 14px; margin-bottom: 10px; border-radius: 10px }
+#position { flex: 1 1 150px; height: 30px; padding: 0; margin: 0; accent-color: #007565 }
+#reading { display: grid; min-width: 0; flex: 2 1 270px; overflow-wrap: anywhere; font-size: 14px }
+#reading span { color: #4e607a }
+#jump { background: #16233b; color: white; font-size: 14px; border: none }
+#jump:hover { background: #274265 }
+@media (max-width: 680px) {
+  #reading { flex-basis: 100% }
+  #position { flex-basis: 80px }
+  #save { padding-inline: 9px }
+}
 .issues { margin-top: 16px; gap: 8px; font-size: 14px }
 .issues:empty { display: none }
 .issues span { padding: 5px 10px; border-radius: 6px; background: #fff0e9; color: #8c331a; overflow-wrap: anywhere }
@@ -56,13 +69,14 @@ tr:focus, tbody tr:hover { background: #edf5ff }
   .metrics span { font-size: 23px }
   .metrics div:nth-child(3) { border-left: none }
   .panel { padding: 14px }
-  .legend h2 { width: 100% }
+  .legend #save { order: -1 }
+  .legend h2 { order: -2; flex-basis: calc(100% - 110px) }
   .legend { gap: 8px }
   .filters label:last-of-type { flex-basis: 130px }
   label { flex-basis: 100% }
   .filters button { flex: 1; padding-inline: 10px }
 }
-@media print { .filters, .modebar { display: none } .scroll { overflow: visible } td, th { padding: 5px } }
+@media print { .filters, #save, .inspector { display: none } .scroll { overflow: visible } td, th { padding: 5px } }
 </style>
 </head>
 <body>
@@ -88,8 +102,16 @@ tr:focus, tbody tr:hover { background: #edf5ff }
 <div><small>Median latency</small><span id="median"></span></div>
 </section>
 <section class="panel" id="trends">
-<div class="legend"><h2>Run history</h2><span class="rate">Success rate</span><span class="latency">Latency (s)</span></div>
-<div id="chart" aria-hidden="true"></div>
+<div class="legend"><h2>Run history</h2><span class="rate">Success rate</span><span class="latency">Latency (s)</span>
+<button id="save" type="button">Save chart</button></div>
+<div id="plot">
+<svg id="chart" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+<div class="inspector">
+<div id="reading"><strong></strong><span></span></div>
+<input id="position" type="range" min="1" aria-label="Inspect run" step="1">
+<button id="jump" type="button">View row ↓</button>
+</div>
+</div>
 <small id="hint"></small>
 <div class="issues" aria-label="Failure reasons"></div>
 </section>
@@ -105,7 +127,6 @@ tr:focus, tbody tr:hover { background: #edf5ff }
 </div>
 </section>
 </main>
-<script>/* PLOTLY */</script>
 <script>
 "use strict";
 const get = selector => document.querySelector(selector);
@@ -124,26 +145,124 @@ function median(values) {
   if (!sorted.length) return null;
   return sorted.length%2 ? sorted[mid] : sorted[mid-1]/2 + sorted[mid]/2;
 }
-function draw(rates, delays) {
-  const axis = {fixedrange:true, gridcolor:"#edf1f6", zeroline:false, tickfont:{color:"#4e607a"}};
-  const x = rates.map((_,i) => i+1);
-  const step = Math.max(1, Math.ceil(x.length / (chart.clientWidth < 450 ? 4 : 10)));
-  const singleSuite = new Set(visible.map(row => row.cells[1].textContent)).size === 1;
-  Plotly.react(chart, [
-    {type:"bar", x, y:delays, marker:{color:"#9cbaf4"},
-      hovertemplate:"Latency %{y:.4g} s<extra></extra>"},
-    {type:"scatter", x, y:rates, yaxis:"y2", mode:singleSuite ? "lines+markers" : "markers", marker:{size:8},
-      line:{color:"#007565",width:2}, hovertemplate:"Success %{y:.2%}<extra></extra>"}
-  ], {
-    showlegend:false, margin:{l:48,r:48,t:36,b:36}, hovermode:"x unified",
-    xaxis:{tickprefix:"#",showgrid:false,tickmode:"array",tickvals:x.filter((_,i) => i % step === 0)},
-    yaxis:{...axis,side:"right",rangemode:"tozero",showgrid:false,tickformat:".3~g",
-      ticksuffix:" s",visible:delays.some(v => v !== null)},
-    yaxis2:{...axis,side:"left",overlaying:"y",range:[-0.03,1.03],tickformat:".0%",
-      visible:rates.some(v => v !== null)}
-  }, {responsive:true, displaylogo:false, modeBarButtonsToRemove:["lasso2d","select2d"]});
+const position = get("#position");
+let left, spacing;
+function svg(tag, attributes, text = "") {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.textContent = text;
+  chart.append(node);
+  return node;
 }
-let visible = [];
+function draw() {
+  if (!visible.length || !chart.clientWidth) return;
+  const hasRates = rates.some(value => value !== null);
+  const hasDelays = delays.some(value => value !== null);
+  const peak = delays.reduce((max, v) => Math.max(max, v ?? 0), 0) || 1;
+  const singleSuite = new Set(visible.map(row => row.cells[1].textContent)).size === 1;
+  const total = chart.clientWidth, top = 18, bottom = 216, height = bottom - top;
+  left = hasRates ? 41 : 8;
+  const width = Math.max(1, total - left - (hasDelays ? 70 : 8));
+  spacing = width / visible.length;
+  const x = i => left + (i + 0.5) * spacing;
+  chart.setAttribute("viewBox", "0 0 " + total + " 252");
+  chart.replaceChildren();
+  svg("rect", {width:total, height:252, fill:"white"});
+  const font = {fill:"#4e607a", "font-size":11, "font-family":"system-ui, sans-serif"};
+  for (let n = 0; n <= 4; n++) {
+    const y = bottom - height*n/4;
+    svg("path", {d:"M" + left + " " + y + "h" + width, stroke:"#e2e9f3"});
+    if (hasRates) svg("text", {...font, x:left-7, y:y+4, "text-anchor":"end"}, n*25+"%");
+    if (hasDelays) {
+      const value = peak * (n/4);
+      svg("text", {...font, x:left+width+6, y:y+4}, Number(value.toPrecision(3)) + " s");
+    }
+  }
+  // A single path per series keeps the SVG small, even with dense histories.
+  const bars = [], points = [], line = [];
+  const tick = Math.max(1, Math.ceil(visible.length / Math.max(1, Math.floor(width/54))));
+  const r = Math.max(1.5, Math.min(4.5, spacing/4));
+  visible.forEach((_, i) => {
+    const px = x(i);
+    if (i % tick === 0) svg("text", {...font, x:px, y:238, "text-anchor":"middle"}, "#"+(i+1));
+    if (delays[i] !== null)
+      bars.push("M"+px+" "+bottom+"v-"+Math.max(1, delays[i]/peak*height));
+    if (rates[i] === null) return;
+    const y = bottom - rates[i]*height;
+    const connect = i > 0 && rates[i-1] !== null;
+    line.push((connect ? "L" : "M")+px+" "+y);
+    points.push("M"+px+" "+y+"h0");
+  });
+  svg("path", {d:bars.join(""), fill:"none", stroke:"#9cbaf4", "stroke-width":Math.min(48, Math.max(1,spacing*0.66))});
+  if (singleSuite) svg("path", {d:line.join(""), stroke:"#007565", fill:"none", "stroke-width":2});
+  svg("path", {d:points.join(""), stroke:"#007565", "stroke-linecap":"round", "stroke-width":2*r});
+  svg("path", {id:"cursor", stroke:"#16233b", "stroke-width":1.5, "stroke-dasharray":"4 3"});
+  inspect(Number(position.value) - 1);
+}
+function inspect(index) {
+  const row = visible[index];
+  if (!row) return;
+  const cells = Array.from(row.cells, cell => cell.textContent);
+  const title = "#" + (index+1) + " · " + cells[0] + " · " + cells[1];
+  const detail = cells[2] + " · " + (row.dataset.rate ? cells[3] : "No rate") +
+    " · " + (row.dataset.delay ? cells[4] : "No latency");
+  get("#reading strong").textContent = title;
+  get("#reading span").textContent = detail;
+  position.value = index + 1;
+  position.setAttribute("aria-valuetext", title + ", " + detail);
+  get("#cursor").setAttribute("d", "M"+(left+(index+0.5)*spacing)+" 10V220");
+}
+function atPointer(event) {
+  const offset = event.clientX - chart.getBoundingClientRect().left - left;
+  const index = Math.max(0, Math.min(visible.length-1, Math.floor(offset / spacing)));
+  if (Number(position.value) !== index+1) inspect(index);
+}
+function jump() {
+  const row = visible[Number(position.value)-1];
+  if (row) { row.focus(); row.scrollIntoView({block:"center"}); }
+}
+position.oninput = () => inspect(Number(position.value)-1);
+position.onkeydown = event => { if (event.key === "Enter") jump(); };
+get("#jump").onclick = jump;
+chart.onpointermove = event => { if (event.pointerType === "mouse") atPointer(event); };
+chart.onclick = event => { atPointer(event); jump(); };
+new ResizeObserver(draw).observe(chart);
+
+get("#save").onclick = () => {
+  const copy = chart.cloneNode(true);
+  copy.querySelector("#cursor").remove();
+  copy.removeAttribute("aria-hidden");
+  // Keep the chart legible when exported from a narrow display. Use
+  // fixed labels only, omitting run IDs, filter text and failure details.
+  const exportWidth = Math.max(320, chart.clientWidth);
+  copy.setAttribute("width", exportWidth);
+  copy.setAttribute("height", 310);
+  copy.setAttribute("viewBox", "0 -58 " + exportWidth + " 310");
+  const background = copy.querySelector("rect");
+  background.setAttribute("y", -58);
+  background.setAttribute("height", 310);
+  background.setAttribute("width", exportWidth);
+  function label(x, y, text, color) {
+    const t = document.createElementNS(copy.namespaceURI, "text");
+    t.setAttribute("x", x);
+    t.setAttribute("y", y);
+    t.setAttribute("fill", color);
+    t.setAttribute("font-family", "system-ui, sans-serif");
+    t.setAttribute("font-size", 13);
+    t.textContent = text;
+    copy.append(t);
+  }
+  label(12, -36, "AURORA · Run history (" + visible.length + ")", "#16233b");
+  label(12, -14, "● Success rate", "#007565");
+  label(143, -14, "▮ Latency (s)", "#365893");
+  const link = document.createElement("a");
+  const blob = new Blob([new XMLSerializer().serializeToString(copy)], {type:"image/svg+xml"});
+  link.href = URL.createObjectURL(blob);
+  link.download = "aurora-trend.svg";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+let visible = [], rates = [], delays = [];
 function refresh() {
   const term = query.value.trim().toLowerCase();
   visible = rows.filter(row => {
@@ -155,8 +274,8 @@ function refresh() {
     row.hidden = !show;
     return show;
   });
-  const rates = visible.map(r => r.dataset.rate ? Number(r.dataset.rate) : null);
-  const delays = visible.map(r => r.dataset.delay ? Number(r.dataset.delay) : null);
+  rates = visible.map(r => r.dataset.rate ? Number(r.dataset.rate) : null);
+  delays = visible.map(r => r.dataset.delay ? Number(r.dataset.delay) : null);
   const failures = visible.filter(r => r.dataset.status === "Failed");
   const reasons = new Map();
   for (const row of failures) {
@@ -176,21 +295,19 @@ function refresh() {
   get("#empty").hidden = visible.length > 0;
   get("#trends").hidden = visible.length === 0;
   const plotted = rates.some(r => r !== null) || delays.some(d => d !== null);
-  chart.hidden = !plotted;
+  get("#plot").hidden = get("#save").hidden = !plotted;
+  position.max = Math.max(1, visible.length);
+  position.value = position.max;
   get("#hint").textContent = plotted ?
-    "Ordered by run ID. Select a point or bar to find its row. Gaps indicate missing measurements." :
+    "Ordered by run ID. Use the arrow keys on the slider to inspect runs. Gaps indicate missing measurements." :
     "No reported rates or latency measurements in this selection.";
-  if (plotted) draw(rates, delays);
+  if (plotted) draw();
 }
 get(".filters").hidden = get("#analysis").hidden = false;
 get(".filters").onsubmit = event => event.preventDefault();
 get(".filters").oninput = refresh;
 get(".filters").onreset = () => requestAnimationFrame(refresh);
 refresh();
-if (chart.on) chart.on("plotly_click", event => {
-  const row = visible[event.points[0].pointNumber];
-  if (row) { row.focus(); row.scrollIntoView({block:"center"}); }
-});
 </script>
 </body>
 </html>

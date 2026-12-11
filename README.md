@@ -59,11 +59,12 @@ full precision. Malformed reports exit with status 2.
 ### Review evaluation runs offline
 
 Run `python -m cli.main eval report --config configs/eval.yaml` and open
-the printed dashboard path. The HTML includes its chart library so it
-works offline. Filter by suite, search run IDs or failure reasons, and
-select a bar or point to inspect its row. The table is readable without
-JavaScript. The report contains all available suites even when you use
-`--suite` to narrow the terminal summary.
+the printed dashboard path. A self-contained SVG chart works offline.
+Filter by suite, search run IDs or failure reasons and select a bar or
+point to inspect its row. Use the run slider with arrow keys, then press
+Enter to jump to the table. **Save chart** exports the current selection
+as SVG. The table is readable without JavaScript. The report contains
+all available suites even when you use `--suite` to narrow the terminal summary.
 
 The success rate describes a benchmark measurement. A successful process
 exit alone leaves the rate blank. The median uses available nonnegative

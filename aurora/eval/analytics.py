@@ -8,7 +8,6 @@ from html import escape
 from pathlib import Path
 
 import pandas as pd
-from plotly.offline import get_plotlyjs
 
 from aurora.files import artifact_lock, atomic_output, write_atomic
 
@@ -147,9 +146,8 @@ def _generate_dashboard(results_dir: Path, dashboard_html: Path) -> None:
         return
 
     template = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
-    # Bundle the plotting library once so opening a report needs no CDN.
-    html = template.replace("/* PLOTLY */", get_plotlyjs(), 1)
-    write_atomic(dashboard_html, html.replace("<!-- RUNS -->", _dashboard_rows(df), 1).encode("utf-8"))
+    html = template.replace("<!-- RUNS -->", _dashboard_rows(df), 1)
+    write_atomic(dashboard_html, html.encode("utf-8"))
 
 
 def diff_sbom(prev: Path | None, current: Path, output_path: Path) -> None:

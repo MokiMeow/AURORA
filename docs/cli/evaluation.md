@@ -14,6 +14,23 @@ The JSON dataset manifest retains up to 20 results per suite across dataset refr
 
 Datasets are provisioned externally. The manifest's `prepared_at` and `revision` describe local preparation. They carry no benchmark version or download claim. Older `last_download` timestamps remain readable for refresh scheduling. The legacy `download_base_url` setting does not trigger downloads. Record the true snapshot identity through the pin workflow below. [Hugging Face dataset revisions](https://huggingface.co/docs/datasets/loading)
 
+## Inspect run history offline
+
+Open the generated HTML in a browser. Select a suite to see its success
+trend. Missing scores break the line, and multiple suites show separate
+points. The blue bars use the latency scale on the right. The horizontal
+axis numbers the filtered rows in run ID order. Duplicate IDs remain
+separate observations.
+
+Use the slider or arrow keys to read one run at a time. Press Enter on
+the slider to focus its table row. **Save chart** exports a standalone SVG
+of the filtered measurements with a legend. It omits run IDs, failure
+text and the selection cursor. The HTML itself includes the full table,
+even when filters hide some rows. Without JavaScript the table remains
+available and the interactive controls stay hidden.
+
+## Metric sources and publication
+
 Evaluation artifacts are published one complete file at a time. The CSV and dashboard can still be rebuilt from valid run metrics if an older metrics file is damaged. Analytics logs skipped files and leaves unknown measurements blank. A failed export preserves any prior CSV or dashboard file. [Atomic file replacement](https://docs.python.org/3/library/os.html#os.replace)
 
 `success_rate_source` distinguishes a valid rate reported by a successful runner (`reported`), a rate from a failed run (`partial_report`), and the compatibility value derived from its exit status (`runner_exit`). The CSV, dashboard and `eval report` expose `reported_success_rate` only for the first case. A successful process with no reported rate leaves this measurement blank. Historical metrics missing the source field are marked `legacy_unclassified`. `eval compare` calculates a rate delta for labeled reports only when both explicitly reported valid rates. Comparisons of two legacy files retain their original numeric behavior. The built-in smoke fixture checks the pipeline and supplies no benchmark rate. These rates come from the runner. Use `eval gate` to check case coverage and cohort identity for SWE-bench. [SWE-bench run versus grading outcomes](https://www.swebench.com/SWE-bench/guides/evaluation/#why-ran-successfully-can-disagree-with-the-error-count)
