@@ -23,9 +23,18 @@ axis numbers the filtered rows in run ID order. Duplicate IDs remain
 separate observations.
 
 Use the slider or arrow keys to read one run at a time. Press Enter on
-the slider to focus its table row. **Save chart** exports a standalone SVG
+the slider to focus its table row. Choose **Pin baseline** and move the
+slider to another run from the same named suite. The dashboard subtracts
+the baseline from the selected run. A rise from 58% to 94% shows +36
+percentage points. Negative latency means the selected run was faster.
+Each difference needs both measurements. Suite names alone cannot verify
+that the same cases ran. Use `eval gate` to check SWE-bench cohorts.
+
+The pin stays on the same row across filters, even with duplicate IDs.
+**Unpin**, **Reset** or reloading the page clears it.
+**Save chart** exports a standalone SVG
 of the filtered measurements with a legend. It omits run IDs, failure
-text and the selection cursor. The HTML itself includes the full table,
+text, the baseline marker and the selection cursor. The HTML itself includes the full table,
 even when filters hide some rows. Without JavaScript the table remains
 available and the interactive controls stay hidden.
 
@@ -93,5 +102,5 @@ system browser, append `--chromium /path/to/chromium`. This is a standalone
 developer check. Report generation needs neither Playwright nor a browser.
 
 The check creates disposable metrics, loads the HTML offline at four widths
-and exercises filtering, score gaps, duplicate run IDs, keyboard navigation,
-chart export and a separate JavaScript-disabled view.
+and exercises filtering, score gaps, duplicate IDs, baseline comparisons,
+keyboard navigation, chart export and a separate JavaScript-disabled view.

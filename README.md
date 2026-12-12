@@ -62,7 +62,9 @@ Run `python -m cli.main eval report --config configs/eval.yaml` and open
 the printed dashboard path. A self-contained SVG chart works offline.
 Filter by suite, search run IDs or failure reasons and select a bar or
 point to inspect its row. Use the run slider with arrow keys, then press
-Enter to jump to the table. **Save chart** exports the current selection
+Enter to jump to the table. Choose **Pin baseline** and move the slider
+to see how success rate and latency changed against that run within the
+same suite. **Save chart** exports the current selection
 as SVG. The table is readable without JavaScript. The report contains
 all available suites even when you use `--suite` to narrow the terminal summary.
 

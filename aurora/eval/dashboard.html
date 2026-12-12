@@ -44,11 +44,25 @@ button:hover { background: #eaf2ff }
 #position { flex: 1 1 150px; height: 30px; padding: 0; margin: 0; accent-color: #007565 }
 #reading { display: grid; min-width: 0; flex: 2 1 270px; overflow-wrap: anywhere; font-size: 14px }
 #reading span { color: #4e607a }
+#pin { font-size: 14px; color: #15515c; border-color: #92b9bb }
+#pin[aria-pressed=true] { background: #d8f3ef; border-color: #007565 }
+#comparison { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  gap: 12px; padding: 12px 14px; margin-bottom: 12px; border-left: 3px solid #007565;
+  border-radius: 0 10px 10px 0; background: #edf8f6; overflow-wrap: anywhere }
+#comparison small, #comparison strong { display: block }
+#comparison small { font-size: 13px }
+#comparison strong { font-size: 17px; letter-spacing: -.02em }
+#comparison #reference { font-size: 14px; margin: 2px 0 }
+#message { grid-column: span 2; align-self: center; color: #36506c; font-size: 14px }
+tr[data-pinned] { background: #edf8f6; box-shadow: inset 3px 0 #007565 }
 #jump { background: #16233b; color: white; font-size: 14px; border: none }
 #jump:hover { background: #274265 }
 @media (max-width: 680px) {
   #reading { flex-basis: 100% }
-  #position { flex-basis: 80px }
+  #position { flex-basis: 100% }
+  #pin, #jump { flex: 1 1 90px; padding-inline: 5px }
+  #comparison { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  #comparison > :first-child { grid-column: span 2 }
   #save { padding-inline: 9px }
 }
 .issues { margin-top: 16px; gap: 8px; font-size: 14px }
@@ -76,7 +90,7 @@ tr:focus, tbody tr:hover { background: #edf5ff }
   label { flex-basis: 100% }
   .filters button { flex: 1; padding-inline: 10px }
 }
-@media print { .filters, #save, .inspector { display: none } .scroll { overflow: visible } td, th { padding: 5px } }
+@media print { .filters, #save, .inspector, #comparison { display: none } .scroll { overflow: visible } td, th { padding: 5px } }
 </style>
 </head>
 <body>
@@ -109,7 +123,14 @@ tr:focus, tbody tr:hover { background: #edf5ff }
 <div class="inspector">
 <div id="reading"><strong></strong><span></span></div>
 <input id="position" type="range" min="1" aria-label="Inspect run" step="1">
+<button id="pin" type="button" aria-pressed="false" aria-controls="comparison">Pin baseline</button>
 <button id="jump" type="button">View row ↓</button>
+</div>
+<div id="comparison" role="status" aria-atomic="true" hidden>
+<div><small id="reference-label"></small><strong id="reference"></strong><small id="reference-values"></small></div>
+<div id="message"></div>
+<div id="score-change" title="Difference in percentage points"><small>Rate change</small><strong></strong></div>
+<div id="time-change"><small>Latency change</small><strong></strong></div>
 </div>
 </div>
 <small id="hint"></small>
@@ -146,6 +167,55 @@ function median(values) {
   return sorted.length%2 ? sorted[mid] : sorted[mid-1]/2 + sorted[mid]/2;
 }
 const position = get("#position");
+const pin = get("#pin");
+let baseline = null;
+// Keep the row itself. Duplicate IDs and filter changes must not retarget a pin.
+function setBaseline(row) {
+  if (baseline) delete baseline.dataset.pinned;
+  baseline = row;
+  pin.setAttribute("aria-pressed", String(!!row));
+  pin.textContent = row ? "Unpin" : "Pin baseline";
+  get("#comparison").hidden = !row;
+  if (!row) return;
+  row.dataset.pinned = "true";
+  get("#reference").textContent = row.cells[0].textContent + " · " + row.cells[1].textContent;
+  get("#reference-values").textContent = describe(row);
+}
+pin.onclick = () => {
+  setBaseline(baseline ? null : visible[Number(position.value)-1]);
+  draw();
+};
+function describe(row) {
+  const cells = row.cells;
+  return cells[2].textContent + " · " + (row.dataset.rate ? cells[3].textContent : "No rate") +
+    " · " + (row.dataset.delay ? cells[4].textContent : "No latency");
+}
+function delta(row, field) {
+  const first = baseline.dataset[field], second = row.dataset[field];
+  if (!first || !second) return "Unavailable";
+  const change = Number(second) - Number(first);
+  if (change === 0) return "No change";
+  const sign = change < 0 ? "−" : "+";
+  if (field === "rate") {
+    const points = Math.abs(change) * 100;
+    const rounded = Number(points < 0.01 ? points.toPrecision(2) : points.toFixed(2));
+    return sign + rounded + (rounded === 1 ? " point" : " points");
+  }
+  return sign + seconds(Math.abs(change));
+}
+function compare(row) {
+  if (!baseline) return;
+  const suiteName = baseline.cells[1].textContent.trim();
+  let message = "";
+  if (row === baseline) message = "Move the slider to compare another run.";
+  else if (!suiteName || suiteName === "unknown" || row.cells[1].textContent !== baseline.cells[1].textContent)
+    message = "Choose two runs from the same named suite.";
+  get("#message").textContent = message;
+  get("#message").hidden = !message;
+  get("#score-change").hidden = get("#time-change").hidden = !!message;
+  get("#score-change strong").textContent = message ? "" : delta(row, "rate");
+  get("#time-change strong").textContent = message ? "" : delta(row, "delay");
+}
 let left, spacing;
 function svg(tag, attributes, text = "") {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -196,6 +266,11 @@ function draw() {
   svg("path", {d:bars.join(""), fill:"none", stroke:"#9cbaf4", "stroke-width":Math.min(48, Math.max(1,spacing*0.66))});
   if (singleSuite) svg("path", {d:line.join(""), stroke:"#007565", fill:"none", "stroke-width":2});
   svg("path", {d:points.join(""), stroke:"#007565", "stroke-linecap":"round", "stroke-width":2*r});
+  if (baseline) {
+    const i = visible.indexOf(baseline);
+    get("#reference-label").textContent = "Baseline · " + (i < 0 ? "outside filters" : "#" + (i+1));
+    if (i >= 0) svg("path", {id:"baseline", d:"M"+x(i)+" 10V220", stroke:"#007565", "stroke-width":2});
+  }
   svg("path", {id:"cursor", stroke:"#16233b", "stroke-width":1.5, "stroke-dasharray":"4 3"});
   inspect(Number(position.value) - 1);
 }
@@ -204,8 +279,8 @@ function inspect(index) {
   if (!row) return;
   const cells = Array.from(row.cells, cell => cell.textContent);
   const title = "#" + (index+1) + " · " + cells[0] + " · " + cells[1];
-  const detail = cells[2] + " · " + (row.dataset.rate ? cells[3] : "No rate") +
-    " · " + (row.dataset.delay ? cells[4] : "No latency");
+  const detail = describe(row);
+  compare(row);
   get("#reading strong").textContent = title;
   get("#reading span").textContent = detail;
   position.value = index + 1;
@@ -231,6 +306,7 @@ new ResizeObserver(draw).observe(chart);
 get("#save").onclick = () => {
   const copy = chart.cloneNode(true);
   copy.querySelector("#cursor").remove();
+  copy.querySelector("#baseline")?.remove();
   copy.removeAttribute("aria-hidden");
   // Keep the chart legible when exported from a narrow display. Use
   // fixed labels only, omitting run IDs, filter text and failure details.
@@ -306,7 +382,10 @@ function refresh() {
 get(".filters").hidden = get("#analysis").hidden = false;
 get(".filters").onsubmit = event => event.preventDefault();
 get(".filters").oninput = refresh;
-get(".filters").onreset = () => requestAnimationFrame(refresh);
+get(".filters").onreset = () => {
+  setBaseline(null);
+  requestAnimationFrame(refresh);
+};
 refresh();
 </script>
 </body>

@@ -52,8 +52,32 @@ def exercise(page: Page, html: str) -> None:
 
     page.press("#position", "Home")
     assert "0.00%" in page.inner_text("#reading") and "0 s" in page.inner_text("#reading")
+    page.click("#pin")
+    assert "Move the slider" in page.inner_text("#message")
+    assert page.locator("tr[data-pinned]").evaluate("row => row.sectionRowIndex") == 0
     page.press("#position", "ArrowRight")
     assert "No rate" in page.inner_text("#reading")
+    assert page.inner_text("#score-change strong") == "Unavailable"
+    assert page.inner_text("#time-change strong") == "+1 s"
+    page.press("#position", "ArrowRight")
+    assert page.inner_text("#score-change strong") == "+50 points"
+    assert page.inner_text("#time-change strong") == "+2 s"
+    assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
+    page.click("#pin")
+    assert not page.is_visible("#comparison")
+    assert page.locator("#baseline").count() == 0
+    page.click("#pin")
+    page.press("#position", "Home")
+    assert page.inner_text("#score-change strong") == "−50 points"
+    assert page.inner_text("#time-change strong") == "−2 s"
+    page.select_option("#suite", label="Extended")
+    assert "outside filters" in page.inner_text("#reference-label")
+    assert "same named suite" in page.inner_text("#message")
+    assert not page.is_visible("#score-change") and not page.is_visible("#time-change")
+    page.select_option("#suite", label="Core")
+    assert page.inner_text("#reference-label") == "Baseline · #3"
+    page.press("#position", "Home")
+    page.press("#position", "ArrowRight")
     page.press("#position", "Enter")
     assert page.locator("tr:focus").evaluate("row => row.sectionRowIndex") == 1
 
@@ -64,7 +88,13 @@ def exercise(page: Page, html: str) -> None:
     assert page.is_visible("#empty")
     page.click('button[type="reset"]')
     page.wait_for_function("document.getElementById('count').textContent === '5 / 5'")
+    assert not page.is_visible("#comparison")
+    assert page.locator("tr[data-pinned]").count() == 0
     page.select_option("#subset", "reported")
+    page.press("#position", "Home")
+    page.click("#pin")
+    page.press("#position", "ArrowRight")
+    assert page.locator("#baseline").count() == 1
     with page.expect_download() as download:
         page.click("#save")
     chart = download.value.path()
@@ -74,6 +104,7 @@ def exercise(page: Page, html: str) -> None:
     labels = "".join(root.itertext())
     assert "Run history (3)" in labels and "duplicate" not in labels
     assert root.find(".//*[@id='cursor']") is None
+    assert root.find(".//*[@id='baseline']") is None
 
 
 def main() -> None:
